@@ -393,7 +393,7 @@ func diceSimilarity(a, b map[string]bool) float64 {
 			shared++
 		}
 	}
-	if shared < minSharedLexicalWords && !(shared == 2 && len(a) == 2 && len(b) == 2) {
+	if shared < minSharedLexicalWords && (shared != 2 || len(a) != 2 || len(b) != 2) {
 		return 0
 	}
 	return float64(2*shared) / float64(len(a)+len(b))
