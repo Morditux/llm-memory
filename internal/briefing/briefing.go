@@ -13,13 +13,14 @@ import (
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
-// Budget bounds (in characters).
+// Budget bounds (in characters) and staleness thresholds.
 const (
 	DefaultMaxChars      = 6000
-	MinMaxChars          = 400  // smaller budgets are raised to this value
-	maxLineRunes         = 240  // a single list item is cut beyond this length
-	maxDecisionLineRunes = 1000 // decisions and importance-3 items keep full claim, caveat and source ID
-	maxRecent            = 10   // decisions and facts shown at most
+	MinMaxChars          = 400       // smaller budgets are raised to this value
+	StaleHandoffGrace    = time.Hour // newer memories written at least this long after a handoff mark it outdated
+	maxLineRunes         = 240       // a single list item is cut beyond this length
+	maxDecisionLineRunes = 1000      // decisions and importance-3 items keep full claim, caveat and source ID
+	maxRecent            = 10        // decisions and facts shown at most
 	dateLayout           = "2006-01-02 15:04 UTC"
 )
 
@@ -36,17 +37,38 @@ type Options struct {
 	Searcher  Searcher // optional search backend for Focus; defaults to st
 }
 
+// Result holds the rendered briefing together with budget and staleness diagnostics.
+type Result struct {
+	Text          string
+	UsedChars     int
+	MaxChars      int
+	OmittedCount  int
+	HandoffID     int64
+	HandoffStale  bool
+	NewerMemories int
+}
+
 // Build loads the namespace and renders its briefing. If a valid namespace does
 // not exist yet, it still renders an empty briefing (plus global memories and
 // existing namespaces) without creating the namespace in the store.
 func Build(ctx context.Context, st *store.Store, opt Options) (string, error) {
+	res, err := BuildDetailed(ctx, st, opt)
+	if err != nil {
+		return "", err
+	}
+	return res.Text, nil
+}
+
+// BuildDetailed loads the namespace, renders its briefing and returns budget
+// and staleness diagnostics.
+func BuildDetailed(ctx context.Context, st *store.Store, opt Options) (Result, error) {
 	nsName := opt.Namespace
 	if strings.TrimSpace(nsName) == "" {
 		nsName = store.DefaultNamespace
 	}
 	ns, err := store.NormalizeNamespace(nsName)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
 	d := data{namespace: ns, focus: strings.TrimSpace(opt.Focus)}
 	_, reqErr := st.RequireNamespace(ctx, ns)
@@ -54,11 +76,11 @@ func Build(ctx context.Context, st *store.Store, opt Options) (string, error) {
 	switch {
 	case reqErr == nil:
 		if d.active, err = st.List(ctx, store.ListFilter{Namespace: ns}); err != nil {
-			return "", err
+			return Result{}, err
 		}
 		last, err := st.List(ctx, store.ListFilter{Namespace: ns, Archived: store.IncludeArchived, Limit: 1})
 		if err != nil {
-			return "", err
+			return Result{}, err
 		}
 		if len(last) > 0 {
 			d.last = &last[0]
@@ -78,16 +100,16 @@ func Build(ctx context.Context, st *store.Store, opt Options) (string, error) {
 	case errors.As(reqErr, &nf):
 		// Namespace has no memories yet: render an empty briefing without creating it.
 	default:
-		return "", reqErr
+		return Result{}, reqErr
 	}
 	if ns != store.DefaultNamespace {
 		if d.global, err = st.List(ctx, store.ListFilter{Namespace: store.DefaultNamespace}); err != nil {
-			return "", err
+			return Result{}, err
 		}
 	}
 	all, err := st.ListNamespaces(ctx)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
 	for _, n := range all {
 		if n.Name != ns {
@@ -108,7 +130,7 @@ type data struct {
 	others    []store.Namespace
 }
 
-func render(d data, maxChars int) string {
+func render(d data, maxChars int) Result {
 	switch {
 	case maxChars <= 0:
 		maxChars = DefaultMaxChars
@@ -117,6 +139,7 @@ func render(d data, maxChars int) string {
 	}
 	w := &writer{max: maxChars}
 	isGlobal := d.namespace == store.DefaultNamespace
+	res := Result{MaxChars: maxChars}
 
 	// 1. Header (always written).
 	w.force(fmt.Sprintf("# Shared memory — namespace \"%s\"\n\n", d.namespace))
@@ -130,7 +153,9 @@ func render(d data, maxChars int) string {
 	if len(d.active) == 0 && len(d.global) == 0 {
 		w.force(welcome)
 		w.footer(d.others)
-		return w.String()
+		res.Text = w.String()
+		res.UsedChars = w.used
+		return res
 	}
 	if len(d.active) == 0 {
 		w.add("\nNo active memory in this namespace yet: use remember to create one.\n")
@@ -142,7 +167,11 @@ func render(d data, maxChars int) string {
 	for _, m := range d.active {
 		if m.Kind == store.KindHandoff {
 			shown[m.ID] = true
-			w.handoff(m)
+			newer := countNewerMemories(d.active, m)
+			res.HandoffID = m.ID
+			res.NewerMemories = newer
+			res.HandoffStale = newer > 0
+			w.handoff(m, newer)
 			break
 		}
 	}
@@ -213,7 +242,25 @@ func render(d data, maxChars int) string {
 
 	// 8. Footer.
 	w.footer(d.others)
-	return w.String()
+	res.Text = w.String()
+	res.UsedChars = w.used
+	res.OmittedCount = w.omitted
+	return res
+}
+
+// countNewerMemories counts active non-handoff memories in the same namespace
+// updated at least StaleHandoffGrace after handoff.UpdatedAt.
+func countNewerMemories(active []store.Memory, handoff store.Memory) int {
+	n := 0
+	for _, m := range active {
+		if m.Kind == store.KindHandoff || m.ID == handoff.ID {
+			continue
+		}
+		if m.UpdatedAt.Sub(handoff.UpdatedAt) >= StaleHandoffGrace {
+			n++
+		}
+	}
+	return n
 }
 
 const welcome = `
@@ -330,8 +377,12 @@ func (w *writer) section(title string, lines []string, extra int, kind string) {
 }
 
 // handoff writes the full handoff, truncated only if the budget requires it.
-func (w *writer) handoff(m store.Memory) {
-	heading := fmt.Sprintf("\n## Latest handoff (#%d, %s, %s)\n", m.ID, m.UpdatedBy, date(m.UpdatedAt))
+func (w *writer) handoff(m store.Memory, newer int) {
+	staleNote := ""
+	if newer > 0 {
+		staleNote = fmt.Sprintf(" · may be outdated: %s since", plural(newer, "newer memory", "newer memories"))
+	}
+	heading := fmt.Sprintf("\n## Latest handoff (#%d, %s, %s%s)\n", m.ID, m.UpdatedBy, date(m.UpdatedAt), staleNote)
 	body := demoteHeadings(strings.TrimSpace(m.Content)) + "\n"
 	if w.add(heading + body) {
 		return

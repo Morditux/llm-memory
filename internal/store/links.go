@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 )
 
 func validateLinkKind(k LinkKind) error {
@@ -161,6 +162,132 @@ func (s *Store) Links(ctx context.Context, id int64) ([]LinkView, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("links for #%d: %w", id, err)
+	}
+	return out, nil
+}
+
+// BrokenDependency describes an active memory that depends_on an archived or
+// expired memory, along with any active memories that superseded the target.
+type BrokenDependency struct {
+	SourceID        int64     `json:"source_id"`
+	SourceNamespace string    `json:"source_namespace"`
+	SourceKind      Kind      `json:"source_kind"`
+	SourceTitle     string    `json:"source_title,omitempty"`
+	TargetID        int64     `json:"target_id"`
+	TargetNamespace string    `json:"target_namespace"`
+	TargetKind      Kind      `json:"target_kind"`
+	TargetTitle     string    `json:"target_title,omitempty"`
+	TargetArchived  bool      `json:"target_archived"`
+	TargetExpired   bool      `json:"target_expired"`
+	ReplacedByIDs   []int64   `json:"replaced_by_ids,omitempty"`
+	LinkedAt        time.Time `json:"linked_at"`
+}
+
+// BrokenDependencies returns active memories that have a depends_on link
+// pointing to an archived or expired memory. When namespace is non-empty,
+// only dependencies originating from that namespace are returned.
+func (s *Store) BrokenDependencies(ctx context.Context, namespace string) ([]BrokenDependency, error) {
+	ns := ""
+	if namespace != "" {
+		var err error
+		if ns, err = s.RequireNamespace(ctx, namespace); err != nil {
+			return nil, err
+		}
+	}
+	q := `
+		SELECT src.id, src.namespace, src.kind, src.title,
+		       dst.id, dst.namespace, dst.kind, dst.title,
+		       dst.archived_at IS NOT NULL,
+		       (dst.expires_at IS NOT NULL AND dst.expires_at <= ` + sqlNow + `),
+		       l.created_at
+		FROM memory_links l
+		JOIN memories src ON src.id = l.src_id
+		JOIN memories dst ON dst.id = l.dst_id
+		WHERE l.kind = ?
+		  AND src.archived_at IS NULL
+		  AND (src.expires_at IS NULL OR src.expires_at > ` + sqlNow + `)
+		  AND (dst.archived_at IS NOT NULL OR (dst.expires_at IS NOT NULL AND dst.expires_at <= ` + sqlNow + `))`
+	args := []any{string(LinkDependsOn)}
+	if ns != "" {
+		q += " AND src.namespace = ?"
+		args = append(args, ns)
+	}
+	q += " ORDER BY src.namespace, src.id, dst.id"
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("broken dependencies: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []BrokenDependency{}
+	dstSet := map[int64]bool{}
+	for rows.Next() {
+		var (
+			d       BrokenDependency
+			srcKind string
+			dstKind string
+			created string
+		)
+		if err := rows.Scan(
+			&d.SourceID, &d.SourceNamespace, &srcKind, &d.SourceTitle,
+			&d.TargetID, &d.TargetNamespace, &dstKind, &d.TargetTitle,
+			&d.TargetArchived, &d.TargetExpired, &created,
+		); err != nil {
+			return nil, fmt.Errorf("broken dependencies: %w", err)
+		}
+		d.SourceKind = Kind(srcKind)
+		d.TargetKind = Kind(dstKind)
+		if d.LinkedAt, err = parseTime(created); err != nil {
+			return nil, err
+		}
+		dstSet[d.TargetID] = true
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("broken dependencies: %w", err)
+	}
+	if len(dstSet) == 0 {
+		return out, nil
+	}
+
+	// Resolve active memories that superseded any of the broken targets.
+	ph := make([]string, 0, len(dstSet))
+	supArgs := []any{string(LinkSupersedes)}
+	for id := range dstSet {
+		ph = append(ph, "?")
+		supArgs = append(supArgs, id)
+	}
+	supQ := `
+		SELECT l.dst_id, l.src_id
+		FROM memory_links l
+		JOIN memories m ON m.id = l.src_id
+		WHERE l.kind = ?
+		  AND l.dst_id IN (` + strings.Join(ph, ", ") + `)
+		  AND m.archived_at IS NULL
+		  AND (m.expires_at IS NULL OR m.expires_at > ` + sqlNow + `)
+		ORDER BY l.src_id ASC`
+	supRows, err := s.db.QueryContext(ctx, supQ, supArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("broken dependency replacements: %w", err)
+	}
+	defer func() { _ = supRows.Close() }()
+
+	repl := map[int64][]int64{}
+	for supRows.Next() {
+		var dstID, srcID int64
+		if err := supRows.Scan(&dstID, &srcID); err != nil {
+			return nil, fmt.Errorf("broken dependency replacements: %w", err)
+		}
+		repl[dstID] = append(repl[dstID], srcID)
+	}
+	if err := supRows.Err(); err != nil {
+		return nil, fmt.Errorf("broken dependency replacements: %w", err)
+	}
+	for i := range out {
+		if ids := repl[out[i].TargetID]; len(ids) > 0 {
+			out[i].ReplacedByIDs = ids
+		}
 	}
 	return out, nil
 }

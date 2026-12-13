@@ -269,7 +269,7 @@ Priority: flag > environment variable > default.
 Resources & prompts:
 
 - **Resources**: `memory://context` (default namespace briefing) and `memory://context/{namespace}` (Markdown).
-- **Prompts**: `briefing` and `handoff` (both accept an optional `namespace` argument).
+- **Prompts**: `briefing`, `handoff`, and `consolidate` (all accept an optional `namespace` argument; `consolidate` also accepts `"all"` and `stale_days`).
 
 A namespace usually maps to a project; `global` holds what applies everywhere
 (the user's preferences). A namespace is created by the first `remember` or `handoff` in it.
@@ -298,6 +298,7 @@ llm-memory namespace <list|rename|merge|archive> ... # manage namespaces
 llm-memory gc [--json]                   # archive expired (TTL) memories
 llm-memory backup [--keep N] [--verify] [--json] [<dest>] # hot SQLite backup (VACUUM INTO)
 llm-memory doctor [--json]               # check database integrity, permissions, embeddings and client configs
+llm-memory review [--namespace X] [--stale-days N] [--min-similarity X] [--max-chars N] [--json] # audit memory hygiene (duplicates, stale handoffs/tasks, broken dependencies, briefing budget)
 llm-memory setup [--model2vec|--ollama] [--write|--remove] [--project] [--no-instructions] [--no-download] [--config PATH] <client> # print, write or remove MCP config & instructions (antigravity, claude-desktop, claude-code, codex, opencode, vscode)
 llm-memory setup --hooks [--events SessionStart,PreCompact,Stop] [--write|--remove] [--project] [--config PATH] <client> # lifecycle hooks (antigravity, claude-code, codex, opencode)
 llm-memory hook [--event E] [--focus Q] <client>     # hook entry point: prints the payload in the client's hook format
@@ -436,8 +437,9 @@ machine-b$ llm-memory export --history -o b.json         # then: machine-a$ llm-
 Updating golden files: `go test ./internal/briefing ./cmd/llm-memory -update`.
 
 Architecture: `internal/store` (SQL, no MCP), `internal/briefing` (text of `get_context`),
-`internal/semantic` (hybrid search & HTTP client, optional), `internal/model2vec` (pure-Go static embeddings, optional),
-`internal/server` (thin MCP handlers, no SQL), `cmd/llm-memory` (binary and CLI).
+`internal/hygiene` (memory hygiene audit), `internal/semantic` (hybrid search & HTTP client, optional),
+`internal/model2vec` (pure-Go static embeddings, optional), `internal/server` (thin MCP handlers, no SQL),
+`cmd/llm-memory` (binary and CLI).
 
 ## License
 

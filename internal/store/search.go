@@ -306,6 +306,10 @@ func overlap(a, b map[string]bool) float64 {
 	return float64(shared) / float64(len(small))
 }
 
+// SignificantWords returns the folded (lowercase, unaccented) words of at
+// least 2 characters that are not common French/English stop words.
+func SignificantWords(s string) map[string]bool { return significantWords(s) }
+
 // significantWords returns the folded (lowercase, unaccented) words of at
 // least 2 characters that are not common French/English stop words.
 func significantWords(s string) map[string]bool {

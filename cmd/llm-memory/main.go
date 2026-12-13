@@ -65,6 +65,8 @@ Usage:
                                              manage namespaces
   llm-memory gc                              archive expired (TTL) memories
   llm-memory doctor [--json]                 check database integrity, permissions and embeddings
+  llm-memory review [--namespace X] [--stale-days N] [--min-similarity X] [--max-chars N] [--json]
+                                             audit memory hygiene (duplicates, stale handoffs/tasks, broken links, budget)
   llm-memory backup [--keep N] [--verify] [--json] [<dest>]
                                              hot SQLite backup via VACUUM INTO
   llm-memory setup [--model2vec|--ollama] [--write] [--remove] [--project] [--no-instructions] [--no-download] [--config PATH] <client>
@@ -160,6 +162,7 @@ func run(ctx context.Context, args []string, a app) error {
 		"namespace":  a.cmdNamespace,
 		"gc":         a.cmdGC,
 		"doctor":     a.cmdDoctor,
+		"review":     a.cmdReview,
 		"backup":     a.cmdBackup,
 		"setup":      a.cmdSetup,
 		"ui":         a.cmdUI,

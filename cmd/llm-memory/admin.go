@@ -2308,7 +2308,7 @@ const bashCompletion = `_llm_memory() {
   COMPREPLY=()
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  cmds="serve context hook remember update forget handoff list show search restore purge export import stats reindex namespace gc doctor backup setup ui completion version help"
+  cmds="serve context hook remember update forget handoff list show search restore purge export import stats reindex namespace gc doctor review backup setup ui completion version help"
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
     return 0
@@ -2362,6 +2362,7 @@ _llm-memory() {
     'namespace:manage namespaces'
     'gc:archive expired memories'
     'doctor:check database integrity, permissions, embeddings and clients'
+    'review:audit memory hygiene (duplicates, stale items, broken dependencies, budget)'
     'backup:hot SQLite backup'
     'setup:configure MCP clients or hooks'
     'ui:start local web explorer'
@@ -2392,7 +2393,7 @@ _llm-memory() {
 _llm-memory "$@"
 `
 
-const fishCompletion = `set -l cmds serve context hook remember update forget handoff list show search restore purge export import stats reindex namespace gc doctor backup setup ui completion version help
+const fishCompletion = `set -l cmds serve context hook remember update forget handoff list show search restore purge export import stats reindex namespace gc doctor review backup setup ui completion version help
 complete -c llm-memory -f
 complete -c llm-memory -n "not __fish_seen_subcommand_from $cmds" -a "$cmds"
 complete -c llm-memory -n "__fish_seen_subcommand_from namespace" -a "list rename merge archive"

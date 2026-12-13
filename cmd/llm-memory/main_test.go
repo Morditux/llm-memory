@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Morditux/llm-memory/internal/config"
+	"github.com/Morditux/llm-memory/internal/hygiene"
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
@@ -1445,5 +1446,47 @@ func TestCLISetupModel2VecDownload(t *testing.T) {
 	}
 	if _, statErr := os.Stat(missingCfg); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("config file %s should not have been created on failed download", missingCfg)
+	}
+}
+
+func TestCLIReview(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "mem.db")
+
+	// Create memories with a broken dependency and an active duplicate pair in namespace "demo".
+	cliOK(t, "remember", "--db", db, "--namespace", "demo", "--kind", "decision", "--title", "SQLite WAL",
+		"Enable SQLite WAL mode with busy_timeout 5000ms for concurrent clients.")
+	cliOK(t, "remember", "--db", db, "--namespace", "demo", "--kind", "decision", "--title", "Postgres JSONB",
+		"Choose PostgreSQL over MySQL for JSONB indexing and transactional DDL support.")
+	cliOK(t, "remember", "--db", db, "--namespace", "demo", "--kind", "fact", "--title", "Driver note",
+		"Relies on SQLite WAL mode decision.")
+	cliOK(t, "update", "--db", db, "--add-link", "depends_on:1", "3")
+	cliOK(t, "remember", "--db", db, "--namespace", "demo", "--kind", "decision", "--title", "SQLite WAL v2",
+		"Updated SQLite WAL mode settings.", "--supersedes", "1")
+	cliOK(t, "remember", "--db", db, "--namespace", "demo", "--kind", "decision", "--title", "Postgres JSONB duplicate",
+		"Choose PostgreSQL over MySQL for JSONB indexing and transactional DDL.")
+
+	md := cliOK(t, "review", "--db", db, "--namespace", "demo")
+	for _, want := range []string{"# Memory hygiene review", "## Probable duplicates", "## Broken dependencies", "superseded by #4"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("review markdown missing %q:\n%s", want, md)
+		}
+	}
+
+	raw := cliOK(t, "review", "--db", db, "--json")
+	var rep hygiene.Report
+	if err := json.Unmarshal([]byte(raw), &rep); err != nil {
+		t.Fatalf("review --json decode: %v\n%s", err, raw)
+	}
+	if rep.Namespace != "" {
+		t.Errorf("Namespace = %q, want empty for all-namespaces review", rep.Namespace)
+	}
+	if len(rep.Duplicates) != 1 {
+		t.Errorf("Duplicates = %+v, want 1 pair", rep.Duplicates)
+	}
+	if len(rep.BrokenDependencies) != 1 || rep.BrokenDependencies[0].SourceID != 3 {
+		t.Errorf("BrokenDependencies = %+v, want source #3", rep.BrokenDependencies)
+	}
+	if rep.IssueCount < 2 {
+		t.Errorf("IssueCount = %d, want >= 2", rep.IssueCount)
 	}
 }

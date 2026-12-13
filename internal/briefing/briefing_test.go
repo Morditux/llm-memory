@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Morditux/llm-memory/internal/store"
@@ -326,5 +327,60 @@ func TestBuildFocusUsesCustomSearcher(t *testing.T) {
 	}
 	if !strings.Contains(out, fmt.Sprintf("#%d", note.ID)) {
 		t.Errorf("briefing missing semantic focus hit #%d:\n%s", note.ID, out)
+	}
+}
+
+func TestStaleHandoffNotice(t *testing.T) {
+	base := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+
+	// Within the grace window (30m later): not marked stale.
+	fresh := render(data{
+		namespace: "demo",
+		active: []store.Memory{
+			{ID: 2, Namespace: "demo", Kind: store.KindFact, Title: "Wrap-up note", Content: "Saved right after handoff.", UpdatedAt: base.Add(30 * time.Minute), UpdatedBy: "cli"},
+			{ID: 1, Namespace: "demo", Kind: store.KindHandoff, Content: "Work summary.", UpdatedAt: base, UpdatedBy: "claude-code"},
+		},
+	}, DefaultMaxChars)
+	if fresh.HandoffStale || fresh.NewerMemories != 0 {
+		t.Fatalf("expected fresh handoff, got %+v", fresh)
+	}
+	if strings.Contains(fresh.Text, "may be outdated") {
+		t.Errorf("unexpected stale marker in fresh briefing:\n%s", fresh.Text)
+	}
+
+	// Past the grace window (2h and 2d later): marked stale with count.
+	stale := render(data{
+		namespace: "demo",
+		active: []store.Memory{
+			{ID: 3, Namespace: "demo", Kind: store.KindDecision, Title: "Release", Content: "Shipped v1.6.", UpdatedAt: base.Add(48 * time.Hour), UpdatedBy: "opencode"},
+			{ID: 2, Namespace: "demo", Kind: store.KindFact, Title: "Follow-up", Content: "Merged PR.", UpdatedAt: base.Add(2 * time.Hour), UpdatedBy: "cli"},
+			{ID: 1, Namespace: "demo", Kind: store.KindHandoff, Content: "Old plan.", UpdatedAt: base, UpdatedBy: "antigravity"},
+		},
+	}, DefaultMaxChars)
+	if !stale.HandoffStale || stale.HandoffID != 1 || stale.NewerMemories != 2 {
+		t.Fatalf("expected stale handoff with 2 newer memories, got %+v", stale)
+	}
+	if !strings.Contains(stale.Text, "may be outdated: 2 newer memories since") {
+		t.Errorf("missing stale marker in briefing:\n%s", stale.Text)
+	}
+}
+
+func TestBuildDetailedMetrics(t *testing.T) {
+	s := loadedStore(t)
+	res, err := BuildDetailed(context.Background(), s, Options{Namespace: "demo", MaxChars: 1200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.MaxChars != 1200 {
+		t.Errorf("MaxChars = %d, want 1200", res.MaxChars)
+	}
+	if res.UsedChars != utf8.RuneCountInString(res.Text) {
+		t.Errorf("UsedChars = %d, rune count = %d", res.UsedChars, utf8.RuneCountInString(res.Text))
+	}
+	if res.OmittedCount <= 0 {
+		t.Errorf("expected omitted memories at budget 1200, got %d", res.OmittedCount)
+	}
+	if res.HandoffID == 0 || res.HandoffStale {
+		t.Errorf("unexpected handoff fields: %+v", res)
 	}
 }

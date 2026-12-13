@@ -159,3 +159,65 @@ func TestMemoryLinksAndSupersede(t *testing.T) {
 		t.Errorf("expected links to archived/purged memories to cascade delete, got %+v", links2After)
 	}
 }
+
+func TestBrokenDependencies(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	oldDec, err := s.Create(ctx, NewMemory{Namespace: "demo", Kind: KindDecision, Title: "Old DB", Content: "Use MySQL 8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep, err := s.Create(ctx, NewMemory{
+		Namespace: "demo", Kind: KindFact, Title: "ORM driver", Content: "Uses MySQL driver",
+		Links: []LinkRef{{TargetID: oldDec.ID, Kind: LinkDependsOn}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Active dependency is not broken.
+	got, err := s.BrokenDependencies(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected 0 broken deps, got %+v", got)
+	}
+
+	// Superseding oldDec archives it and makes dep's dependency broken with ReplacedByIDs.
+	newDec, err := s.Create(ctx, NewMemory{
+		Namespace: "demo", Kind: KindDecision, Title: "New DB", Content: "Use PostgreSQL 16",
+		Supersedes: []int64{oldDec.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.BrokenDependencies(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected 1 broken dep, got %+v", got)
+	}
+	if got[0].SourceID != dep.ID || got[0].TargetID != oldDec.ID || !got[0].TargetArchived {
+		t.Errorf("unexpected broken dep: %+v", got[0])
+	}
+	if len(got[0].ReplacedByIDs) != 1 || got[0].ReplacedByIDs[0] != newDec.ID {
+		t.Errorf("ReplacedByIDs = %v, want [%d]", got[0].ReplacedByIDs, newDec.ID)
+	}
+
+	// Another namespace has none.
+	if _, err := s.EnsureNamespace(ctx, "other", ""); err != nil {
+		t.Fatal(err)
+	}
+	otherGot, err := s.BrokenDependencies(ctx, "other")
+	if err != nil || len(otherGot) != 0 {
+		t.Fatalf("other broken deps = %+v, %v", otherGot, err)
+	}
+
+	// Empty namespace returns across all namespaces.
+	allGot, err := s.BrokenDependencies(ctx, "")
+	if err != nil || len(allGot) != 1 {
+		t.Fatalf("all broken deps = %+v, %v", allGot, err)
+	}
+}

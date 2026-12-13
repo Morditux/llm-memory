@@ -500,7 +500,7 @@ func TestResourcesAndPrompts(t *testing.T) {
 
 	// ListPrompts & GetPrompt
 	lp, err := cs.ListPrompts(ctx, nil)
-	if err != nil || len(lp.Prompts) != 2 {
+	if err != nil || len(lp.Prompts) != 3 {
 		t.Fatalf("ListPrompts = %+v, %v", lp, err)
 	}
 	pb, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: "briefing", Arguments: map[string]string{"namespace": "demo"}})
@@ -517,6 +517,22 @@ func TestResourcesAndPrompts(t *testing.T) {
 	}
 	if tc, ok := ph.Messages[0].Content.(*mcp.TextContent); !ok || !strings.Contains(tc.Text, "supersedes") || !strings.Contains(tc.Text, `"demo"`) {
 		t.Errorf("handoff prompt content = %#v", ph.Messages[0].Content)
+	}
+
+	pc, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: "consolidate", Arguments: map[string]string{"namespace": "demo"}})
+	if err != nil || len(pc.Messages) != 1 {
+		t.Fatalf("GetPrompt consolidate = %+v, %v", pc, err)
+	}
+	if tc, ok := pc.Messages[0].Content.(*mcp.TextContent); !ok || !strings.Contains(tc.Text, "Memory hygiene review") || !strings.Contains(tc.Text, `"demo"`) {
+		t.Errorf("consolidate prompt content = %#v", pc.Messages[0].Content)
+	}
+
+	pcAll, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: "consolidate", Arguments: map[string]string{"namespace": "all"}})
+	if err != nil || len(pcAll.Messages) != 1 {
+		t.Fatalf("GetPrompt consolidate all = %+v, %v", pcAll, err)
+	}
+	if tc, ok := pcAll.Messages[0].Content.(*mcp.TextContent); !ok || !strings.Contains(tc.Text, "all namespaces") {
+		t.Errorf("consolidate all prompt content = %#v", pcAll.Messages[0].Content)
 	}
 }
 
@@ -548,6 +564,13 @@ func TestReadOnlyServer(t *testing.T) {
 	rc := callOK[RecallOutput](t, cs, "recall", map[string]any{"query": "visible"})
 	if len(rc.Results) != 1 {
 		t.Errorf("recall in read-only mode = %+v", rc)
+	}
+	pc, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: "consolidate"})
+	if err != nil || len(pc.Messages) != 1 {
+		t.Fatalf("GetPrompt consolidate (read-only) = %+v, %v", pc, err)
+	}
+	if tc, ok := pc.Messages[0].Content.(*mcp.TextContent); !ok || !strings.Contains(tc.Text, "read-only") {
+		t.Errorf("consolidate read-only prompt = %#v", pc.Messages[0].Content)
 	}
 }
 
