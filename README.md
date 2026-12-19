@@ -16,7 +16,7 @@ another, the new one retrieves the context in a single call: decisions, preferen
 task state and the handoff left by the previous assistant.
 
 - A single binary with no system dependency (pure Go, embedded SQLite, FTS5 included).
-- Local full-text search; optional semantic search through an embeddings API.
+- Local full-text search; optional semantic search via built-in Model2Vec (pure Go, local) or an embeddings API.
 - stdio transport: each client launches its own instance, all pointing to the same file.
 - Sequential use (one LLM at a time); two clients open at the same time do not block each other.
 - LLMs never delete anything: `forget` archives, and the history of every memory is kept.
@@ -298,14 +298,14 @@ llm-memory namespace <list|rename|merge|archive> ... # manage namespaces
 llm-memory gc [--json]                   # archive expired (TTL) memories
 llm-memory backup [--keep N] [--verify] [--json] [<dest>] # hot SQLite backup (VACUUM INTO)
 llm-memory doctor [--json]               # check database integrity, permissions, embeddings and client configs
-llm-memory review [--namespace X] [--stale-days N] [--min-similarity X] [--max-chars N] [--json] # audit memory hygiene (duplicates, stale handoffs/tasks, broken dependencies, briefing budget)
+llm-memory review [--namespace X] [--stale-days N] [--min-similarity X] [--max-chars N] [--interactive|--json] # audit memory hygiene (duplicates, stale handoffs/tasks, broken dependencies, briefing budget)
 llm-memory setup [--model2vec|--ollama] [--write|--remove] [--project] [--no-instructions] [--no-download] [--config PATH] <client> # print, write or remove MCP config & instructions (antigravity, claude-desktop, claude-code, codex, opencode, vscode)
 llm-memory setup --hooks [--events SessionStart,PreCompact,Stop] [--write|--remove] [--project] [--config PATH] <client> # lifecycle hooks (antigravity, claude-code, codex, opencode)
 llm-memory hook [--event E] [--focus Q] <client>     # hook entry point: prints the payload in the client's hook format
 llm-memory hook --write [--events LIST] [--project] [--config PATH] [--max-chars N] [--focus Q] <client>  # install hook(s) in the client config
 llm-memory hook --remove [--project] [--config PATH] <client>    # remove llm-memory hooks from the client config
 llm-memory reindex [--all]               # embeddings (semantic search only)
-llm-memory ui [--addr 127.0.0.1:8765]    # local web explorer (create/edit, tags, TTL, links, namespaces, diff history, similar/supersede, GC)
+llm-memory ui [--addr 127.0.0.1:8765]    # local web explorer (create/edit, tags, TTL, links, namespaces, diff history, similar/supersede, hygiene review, GC)
 llm-memory completion <bash|zsh|fish>    # print shell completion script
 llm-memory serve [--listen 127.0.0.1:8766] [--stateless] [--read-only] # stdio (default) or Streamable HTTP (/mcp, /healthz)
 ```
@@ -438,8 +438,9 @@ Updating golden files: `go test ./internal/briefing ./cmd/llm-memory -update`.
 
 Architecture: `internal/store` (SQL, no MCP), `internal/briefing` (text of `get_context`),
 `internal/hygiene` (memory hygiene audit), `internal/semantic` (hybrid search & HTTP client, optional),
-`internal/model2vec` (pure-Go static embeddings, optional), `internal/server` (thin MCP handlers, no SQL),
-`cmd/llm-memory` (binary and CLI).
+`internal/model2vec` (pure-Go static embeddings, optional), `internal/explorer` (shared browsing & hygiene logic),
+`internal/ui` (local web explorer), `internal/server` (thin MCP handlers, no SQL),
+`cmd/llm-memory` (binary and CLI), `gui/` (separate Fyne desktop GUI module).
 
 ## License
 

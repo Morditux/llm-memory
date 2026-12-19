@@ -37,6 +37,8 @@ type Observer struct {
 	Detail     func(DetailView)
 	// Similar receives the progress and result of FindSimilar.
 	Similar func(SimilarView)
+	// Hygiene receives the progress and result of LoadHygiene.
+	Hygiene func(HygieneView)
 	// Banner receives the outcome of a mutation: a success message, or the
 	// error text with isErr set.
 	Banner func(msg string, isErr bool)
@@ -55,12 +57,13 @@ type Controller struct {
 	selectedID int64
 	gens       map[string]uint64
 
-	diffMode   bool
-	lastDetail *explorer.Detail
-	editing    bool
-	similar    *SimilarView
-	after      AfterFunc
-	pending    func() bool // stops the pending debounce timer, if any
+	diffMode      bool
+	lastDetail    *explorer.Detail
+	editing       bool
+	similar       *SimilarView
+	hygieneActive bool
+	after         AfterFunc
+	pending       func() bool // stops the pending debounce timer, if any
 }
 
 // NewController returns a Controller reading from b and reporting to obs.

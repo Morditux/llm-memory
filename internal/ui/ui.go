@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Morditux/llm-memory/internal/explorer"
+	"github.com/Morditux/llm-memory/internal/hygiene"
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
@@ -317,6 +318,43 @@ func NewHandlerWithOptions(st *store.Store, search Searcher, opts Options) http.
 			return
 		}
 		writeJSON(w, map[string]int64{"archived": n})
+	})
+	mux.HandleFunc("GET /api/review", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		opts := hygiene.Options{
+			Namespace: strings.TrimSpace(q.Get("namespace")),
+		}
+		if v := strings.TrimSpace(q.Get("stale_days")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				opts.StaleDays = n
+			}
+		}
+		if v := strings.TrimSpace(q.Get("min_similarity")); v != "" {
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				opts.MinSimilarity = f
+			}
+		}
+		if v := strings.TrimSpace(q.Get("min_lexical")); v != "" {
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				opts.MinLexical = f
+			}
+		}
+		if v := strings.TrimSpace(q.Get("max_chars")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				opts.MaxChars = n
+			}
+		}
+		if v := strings.TrimSpace(q.Get("max_duplicates")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				opts.MaxDuplicates = n
+			}
+		}
+		rep, err := ex.Review(r.Context(), opts)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, rep)
 	})
 	return securityMiddleware(mux, csrfToken, opts)
 }

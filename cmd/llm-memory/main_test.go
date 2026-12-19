@@ -1420,7 +1420,7 @@ func TestCLISetupModel2VecDownload(t *testing.T) {
 		t.Errorf("unexpected model status output with --no-download:\n%s", r.out)
 	}
 
-	// 6. Failed download (404) returns error and does not create target config file.
+	// 6. Failed download (404) still writes target config file, then returns an error referencing it.
 	srv404 := httptest.NewServer(http.NotFoundHandler())
 	defer srv404.Close()
 	missingCfg := filepath.Join(home, "missing-client.json")
@@ -1444,8 +1444,13 @@ func TestCLISetupModel2VecDownload(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when model download fails with 404")
 	}
-	if _, statErr := os.Stat(missingCfg); !errors.Is(statErr, os.ErrNotExist) {
-		t.Errorf("config file %s should not have been created on failed download", missingCfg)
+	if !strings.Contains(err.Error(), missingCfg) {
+		t.Errorf("expected error to mention written config %s, got: %v", missingCfg, err)
+	}
+	if data, statErr := os.ReadFile(missingCfg); statErr != nil {
+		t.Errorf("config file %s should have been written even when download fails: %v", missingCfg, statErr)
+	} else if !strings.Contains(string(data), `"minishlab/missing"`) {
+		t.Errorf("written config %s missing model:\n%s", missingCfg, data)
 	}
 }
 
@@ -1488,5 +1493,63 @@ func TestCLIReview(t *testing.T) {
 	}
 	if rep.IssueCount < 2 {
 		t.Errorf("IssueCount = %d, want >= 2", rep.IssueCount)
+	}
+}
+
+func TestCLIReviewInteractive(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "mem.db")
+
+	cliOK(t, "remember", "--db", db, "--namespace", "demo", "--kind", "decision", "--title", "SQLite WAL",
+		"Enable SQLite WAL mode with busy_timeout 5000ms for concurrent clients.")
+	cliOK(t, "remember", "--db", db, "--namespace", "demo", "--kind", "decision", "--title", "Postgres JSONB",
+		"Choose PostgreSQL over MySQL for JSONB indexing and transactional DDL support.")
+	cliOK(t, "remember", "--db", db, "--namespace", "demo", "--kind", "fact", "--title", "Driver note",
+		"Relies on SQLite WAL mode decision.")
+	cliOK(t, "update", "--db", db, "--add-link", "depends_on:1", "3")
+	cliOK(t, "remember", "--db", db, "--namespace", "demo", "--kind", "decision", "--title", "SQLite WAL v2",
+		"Updated SQLite WAL mode settings.", "--supersedes", "1")
+	cliOK(t, "remember", "--db", db, "--namespace", "demo", "--kind", "decision", "--title", "Postgres JSONB duplicate",
+		"Choose PostgreSQL over MySQL for JSONB indexing and transactional DDL.")
+
+	// Cannot combine --interactive and --json.
+	emptyEnv := config.Env{Getenv: func(string) string { return "" }}
+	var errOut bytes.Buffer
+	if err := run(context.Background(), []string{"review", "--db", db, "--interactive", "--json"}, app{
+		stdin:  strings.NewReader(""),
+		stdout: &bytes.Buffer{},
+		stderr: &errOut,
+		env:    emptyEnv,
+	}); err == nil {
+		t.Fatal("expected error combining --interactive and --json")
+	}
+
+	// Duplicate: keep A (supersedes B). Broken dependency: repoint #3 depends_on #1 -> #4.
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"review", "--db", db, "--namespace", "demo", "--interactive"}, app{
+		stdin:  strings.NewReader("a\nr\n"),
+		stdout: &out,
+		stderr: &errOut,
+		env:    emptyEnv,
+	}); err != nil {
+		t.Fatalf("review --interactive: %v\nstderr: %s", err, errOut.String())
+	}
+	got := out.String()
+	for _, want := range []string{"Interactive hygiene triage", "1 superseded", "1 repointed"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("interactive output missing %q:\n%s", want, got)
+		}
+	}
+
+	// Verify DB is now clean of duplicates and broken dependencies.
+	raw := cliOK(t, "review", "--db", db, "--namespace", "demo", "--json")
+	var rep hygiene.Report
+	if err := json.Unmarshal([]byte(raw), &rep); err != nil {
+		t.Fatalf("review --json after triage: %v", err)
+	}
+	if len(rep.Duplicates) != 0 {
+		t.Errorf("expected 0 duplicates after triage, got %+v", rep.Duplicates)
+	}
+	if len(rep.BrokenDependencies) != 0 {
+		t.Errorf("expected 0 broken deps after triage, got %+v", rep.BrokenDependencies)
 	}
 }

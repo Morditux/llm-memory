@@ -2,6 +2,7 @@ package model2vec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -70,27 +71,78 @@ func parseRepoID(model string) (owner, repo string, err error) {
 func hasAllModelFiles(dir string) bool {
 	for _, name := range requiredModelFiles {
 		info, err := os.Stat(filepath.Join(dir, name))
-		if err != nil || info.IsDir() {
+		if err != nil || info.IsDir() || info.Size() == 0 {
 			return false
 		}
 	}
 	return true
 }
 
-func ensureModelFiles(ctx context.Context, opts Options, log *slog.Logger) (string, error) {
+func validateModelFile(dir, name string) error {
+	path := filepath.Join(dir, name)
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%s is a directory", name)
+	}
+	if info.Size() == 0 {
+		return fmt.Errorf("%s is empty", name)
+	}
+	switch name {
+	case "config.json":
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var cfg ModelConfig
+		if err := json.Unmarshal(b, &cfg); err != nil {
+			return fmt.Errorf("parse config.json: %w", err)
+		}
+	case "tokenizer.json":
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var tj tokenizerJSON
+		if err := json.Unmarshal(b, &tj); err != nil {
+			return fmt.Errorf("parse tokenizer.json: %w", err)
+		}
+	case "model.safetensors":
+		return validateSafetensorsFile(path)
+	}
+	return nil
+}
+
+func ensureModelFiles(ctx context.Context, opts Options, log *slog.Logger, force bool) (dir string, downloaded bool, err error) {
 	dir, ready, err := resolveLocalModelDir(opts.Model, opts.CacheDir)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if ready {
-		return dir, nil
+	isLocal := isLocalPathSpec(opts.Model) || dir == opts.Model
+	if isLocal {
+		if !ready {
+			return "", false, fmt.Errorf("local model2vec directory %q is missing one of %v", dir, requiredModelFiles)
+		}
+		return dir, false, nil
 	}
-	if isLocalPathSpec(opts.Model) {
-		return "", fmt.Errorf("local model2vec directory %q is missing one of %v", dir, requiredModelFiles)
+	if !force && ready {
+		allValid := true
+		for _, name := range requiredModelFiles {
+			if vErr := validateModelFile(dir, name); vErr != nil {
+				log.Warn("cached model2vec file is invalid; re-downloading", "model", opts.Model, "file", name, "error", vErr)
+				allValid = false
+				break
+			}
+		}
+		if allValid {
+			return dir, false, nil
+		}
 	}
 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("create model cache dir %q: %w", dir, err)
+		return "", false, fmt.Errorf("create model cache dir %q: %w", dir, err)
 	}
 
 	baseURL := strings.TrimRight(opts.BaseURL, "/")
@@ -113,16 +165,19 @@ func ensureModelFiles(ctx context.Context, opts Options, log *slog.Logger) (stri
 
 	for _, name := range requiredModelFiles {
 		dst := filepath.Join(dir, name)
-		if info, statErr := os.Stat(dst); statErr == nil && !info.IsDir() {
-			continue
+		if !force {
+			if vErr := validateModelFile(dir, name); vErr == nil {
+				continue
+			}
 		}
 		fileURL := fmt.Sprintf("%s/%s/resolve/main/%s", baseURL, opts.Model, name)
 		log.Info("downloading model2vec file", "model", opts.Model, "file", name, "url", fileURL)
 		if err := downloadFile(ctx, client, fileURL, dst); err != nil {
-			return "", fmt.Errorf("download %s for %s: %w", name, opts.Model, err)
+			return "", downloaded, fmt.Errorf("download %s for %s: %w", name, opts.Model, err)
 		}
+		downloaded = true
 	}
-	return dir, nil
+	return dir, downloaded, nil
 }
 
 func downloadFile(ctx context.Context, client *http.Client, fileURL, dst string) error {
@@ -154,8 +209,15 @@ func downloadFile(ctx context.Context, client *http.Client, fileURL, dst string)
 		}
 	}()
 
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
+	written, err := io.Copy(tmp, resp.Body)
+	if err != nil {
 		return err
+	}
+	if written == 0 {
+		return fmt.Errorf("downloaded file %s is empty", fileURL)
+	}
+	if resp.ContentLength > 0 && written != resp.ContentLength {
+		return fmt.Errorf("incomplete download for %s: got %d bytes, want %d", fileURL, written, resp.ContentLength)
 	}
 	if err := tmp.Close(); err != nil {
 		return err

@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/Morditux/llm-memory/internal/explorer"
+	"github.com/Morditux/llm-memory/internal/hygiene"
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
@@ -35,6 +36,7 @@ type FakeBackend struct {
 	GCValue      int64
 	LinksValue   []store.LinkView
 	SimilarValue []store.Similar
+	ReviewValue  hygiene.Report
 	// RenameValue is the name RenameNamespace returns (default: the new
 	// name), MergeValue and ArchiveNamespaceValue the counts returned by
 	// MergeNamespace and ArchiveNamespace.
@@ -291,4 +293,15 @@ func (f *FakeBackend) Similar(_ context.Context, id int64) ([]store.Similar, err
 		return nil, err
 	}
 	return f.SimilarValue, nil
+}
+
+// Review implements Backend. It returns ReviewValue.
+func (f *FakeBackend) Review(_ context.Context, _ hygiene.Options) (hygiene.Report, error) {
+	if err := f.enter("Review"); err != nil {
+		return hygiene.Report{}, err
+	}
+	if err := f.Errs["Review"]; err != nil {
+		return hygiene.Report{}, err
+	}
+	return f.ReviewValue, nil
 }

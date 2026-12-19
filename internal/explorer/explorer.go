@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Morditux/llm-memory/internal/hygiene"
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
@@ -225,6 +226,11 @@ func (e *Explorer) ArchiveNamespace(ctx context.Context, name, reason string) (i
 // GC archives expired memories and returns how many were archived.
 func (e *Explorer) GC(ctx context.Context) (int64, error) {
 	return e.st.ArchiveExpired(ctx, time.Now().UTC(), e.actor)
+}
+
+// Review runs the local read-only hygiene analysis over the store.
+func (e *Explorer) Review(ctx context.Context, opts hygiene.Options) (hygiene.Report, error) {
+	return hygiene.Analyze(ctx, e.st, opts)
 }
 
 // Similar returns memories similar to id: full-text matches, merged with

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Morditux/llm-memory/internal/hygiene"
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
@@ -344,5 +345,46 @@ func TestUISecurityGuards(t *testing.T) {
 	remoteH.ServeHTTP(rec, r)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("AllowRemoteHost mismatched Origin = %d, want 403", rec.Code)
+	}
+}
+
+func TestUIReview(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "mem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	_, _ = st.Create(ctx, store.NewMemory{Namespace: "demo", Kind: store.KindDecision, Title: "Postgres JSONB", Content: "Choose PostgreSQL over MySQL for JSONB indexing and transactional DDL support."})
+	_, _ = st.Create(ctx, store.NewMemory{Namespace: "demo", Kind: store.KindDecision, Title: "Postgres JSONB duplicate", Content: "Choose PostgreSQL over MySQL for JSONB indexing and transactional DDL."})
+	old, _ := st.Create(ctx, store.NewMemory{Namespace: "demo", Kind: store.KindDecision, Title: "Old DB", Content: "Use MySQL."})
+	_, _ = st.Create(ctx, store.NewMemory{Namespace: "demo", Kind: store.KindFact, Title: "Driver", Content: "Needs MySQL.", Links: []store.LinkRef{{TargetID: old.ID, Kind: store.LinkDependsOn}}})
+	_, _ = st.Archive(ctx, old.ID, "cli", "replaced")
+
+	h := NewHandler(st, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, uiReq(http.MethodGet, "/api/review?namespace=demo", "", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/review = %d: %s", rec.Code, rec.Body.String())
+	}
+	var rep hygiene.Report
+	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
+		t.Fatalf("decode /api/review: %v", err)
+	}
+	if rep.Namespace != "demo" {
+		t.Errorf("Namespace = %q, want demo", rep.Namespace)
+	}
+	if len(rep.Duplicates) != 1 {
+		t.Errorf("Duplicates = %+v, want 1", rep.Duplicates)
+	}
+	if len(rep.BrokenDependencies) != 1 {
+		t.Errorf("BrokenDependencies = %+v, want 1", rep.BrokenDependencies)
+	}
+	// Verify HTML includes the Hygiene button.
+	recHTML := httptest.NewRecorder()
+	h.ServeHTTP(recHTML, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/", nil))
+	if !strings.Contains(recHTML.Body.String(), "btn-hygiene") {
+		t.Error("index.html missing btn-hygiene")
 	}
 }

@@ -476,6 +476,127 @@ func TestEmbedderEnsure(t *testing.T) {
 	}
 }
 
+func TestEmbedderCorruptedCacheRedownload(t *testing.T) {
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "config.json"), []byte(`{"normalize":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "tokenizer.json"), []byte(`{
+		"normalizer":{"type":"BertNormalizer","lowercase":true},
+		"pre_tokenizer":{"type":"BertPreTokenizer"},
+		"model":{"type":"WordPiece","unk_token":"[UNK]","vocab":{"[UNK]":0,"go":1}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	payload := f32Bytes(0, 0, 3, 4)
+	writeSafetensorsFile(t, filepath.Join(srcDir, "model.safetensors"), map[string]any{
+		"embeddings": map[string]any{
+			"dtype":        "F32",
+			"shape":        []int{2, 2},
+			"data_offsets": []int64{0, int64(len(payload))},
+		},
+	}, payload)
+
+	var hits atomic.Int32
+	var hitSafetensors atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/minishlab/corrupt-model/resolve/main/config.json":
+			http.ServeFile(w, r, filepath.Join(srcDir, "config.json"))
+		case "/minishlab/corrupt-model/resolve/main/tokenizer.json":
+			http.ServeFile(w, r, filepath.Join(srcDir, "tokenizer.json"))
+		case "/minishlab/corrupt-model/resolve/main/model.safetensors":
+			hitSafetensors.Add(1)
+			http.ServeFile(w, r, filepath.Join(srcDir, "model.safetensors"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cacheDir := t.TempDir()
+	modelDir := filepath.Join(cacheDir, "minishlab", "corrupt-model")
+	if err := os.MkdirAll(modelDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Seed valid config/tokenizer, but a truncated model.safetensors.
+	if b, err := os.ReadFile(filepath.Join(srcDir, "config.json")); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(filepath.Join(modelDir, "config.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(srcDir, "tokenizer.json")); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(filepath.Join(modelDir, "tokenizer.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "model.safetensors"), []byte("truncated"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	emb, err := NewEmbedder(Options{
+		Model:    "minishlab/corrupt-model",
+		CacheDir: cacheDir,
+		BaseURL:  srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only model.safetensors should be re-downloaded.
+	_, downloaded, err := emb.Ensure(context.Background())
+	if err != nil {
+		t.Fatalf("Ensure repair: %v", err)
+	}
+	if !downloaded {
+		t.Error("expected downloaded=true when repairing corrupt cache")
+	}
+	if hits.Load() != 1 || hitSafetensors.Load() != 1 {
+		t.Errorf("hits=%d safetensors=%d, want 1/1", hits.Load(), hitSafetensors.Load())
+	}
+	vecs, err := emb.Embed(context.Background(), []string{"go"})
+	if err != nil {
+		t.Fatalf("Embed after repair: %v", err)
+	}
+	if !approxEq(vecs[0][0], 0.6) || !approxEq(vecs[0][1], 0.8) {
+		t.Errorf("vecs[0] = %v, want [0.6 0.8]", vecs[0])
+	}
+
+	// Corrupt config.json with an empty file: CheckLocal reports not ready.
+	if err := os.WriteFile(filepath.Join(modelDir, "config.json"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ready, err := emb.CheckLocal(); err != nil || ready {
+		t.Fatalf("expected ready=false for empty config.json, got ready=%v err=%v", ready, err)
+	}
+
+	// Corrupt tokenizer.json with semantically invalid JSON (valid JSON syntax, invalid model type):
+	// ensureLoaded must force re-download and recover.
+	if b, err := os.ReadFile(filepath.Join(srcDir, "config.json")); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(filepath.Join(modelDir, "config.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "tokenizer.json"), []byte(`{"model":{"type":"UnsupportedModel"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	emb2, err := NewEmbedder(Options{
+		Model:    "minishlab/corrupt-model",
+		CacheDir: cacheDir,
+		BaseURL:  srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vecs2, err := emb2.Embed(context.Background(), []string{"go"})
+	if err != nil {
+		t.Fatalf("Embed force-redownload repair: %v", err)
+	}
+	if !approxEq(vecs2[0][0], 0.6) || !approxEq(vecs2[0][1], 0.8) {
+		t.Errorf("vecs2[0] = %v, want [0.6 0.8]", vecs2[0])
+	}
+}
+
 func TestPrecompiledNormalizerInvalidBase64(t *testing.T) {
 	if _, err := parsePrecompiledNormalizer("%%%"); err == nil {
 		t.Error("expected error on invalid base64")

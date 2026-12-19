@@ -82,8 +82,9 @@ func (w *MainWindow) buildCenter() fyne.CanvasObject {
 	w.pager = container.NewCenter(container.NewHBox(w.prevBtn, w.pageLbl, w.nextBtn))
 	w.pager.Hide()
 
-	top := container.NewVBox(w.banner, filters)
-	return container.NewBorder(top, w.pager, nil, nil, container.NewStack(w.list, w.empty))
+	w.memoriesPane = container.NewBorder(filters, w.pager, nil, nil, container.NewStack(w.list, w.empty))
+	w.buildHygienePane()
+	return container.NewBorder(w.banner, nil, nil, nil, container.NewStack(w.memoriesPane, w.hygienePane))
 }
 
 // setList shows a loaded page of the list.

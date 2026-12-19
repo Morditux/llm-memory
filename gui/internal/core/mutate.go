@@ -139,14 +139,19 @@ func (c *Controller) bannerErr(err error) error {
 	return err
 }
 
-// refresh reloads stats, namespaces and the list concurrently, then the
-// detail of id when it is not zero, like the web explorer's refresh(id).
+// refresh reloads stats, namespaces and the list concurrently (plus hygiene
+// when the hygiene view is active), then the detail of id when it is not zero,
+// like the web explorer's refresh(id).
 func (c *Controller) refresh(ctx context.Context, id int64) {
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() { defer wg.Done(); _ = c.LoadStats(ctx) }()
 	go func() { defer wg.Done(); _ = c.LoadNamespaces(ctx) }()
 	go func() { defer wg.Done(); _ = c.LoadList(ctx) }()
+	if c.HygieneActive() {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = c.LoadHygiene(ctx) }()
+	}
 	wg.Wait()
 	if id != 0 {
 		_ = c.LoadDetail(ctx, id)

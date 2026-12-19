@@ -212,9 +212,10 @@ func (e *Embedder) CheckLocal() (dir string, ready bool, err error) {
 	return resolveLocalModelDir(e.opts.Model, e.opts.CacheDir)
 }
 
-// Ensure verifies that all required model files are present locally,
-// downloading missing files from Hugging Face when Model is a repo ID.
-// It returns the local model directory and whether any file was downloaded.
+// Ensure verifies that all required model files are present and valid locally,
+// downloading missing or corrupted files from Hugging Face when Model is a
+// repo ID. It returns the local model directory and whether any file was
+// downloaded.
 func (e *Embedder) Ensure(ctx context.Context) (dir string, downloaded bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
@@ -222,20 +223,12 @@ func (e *Embedder) Ensure(ctx context.Context) (dir string, downloaded bool, err
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	dir, ready, err := resolveLocalModelDir(e.opts.Model, e.opts.CacheDir)
-	if err != nil {
-		return "", false, err
-	}
-	if ready {
-		e.dir = dir
-		return dir, false, nil
-	}
-	dir, err = ensureModelFiles(ctx, e.opts, e.log)
+	dir, downloaded, err = ensureModelFiles(ctx, e.opts, e.log, false)
 	if err != nil {
 		return "", false, err
 	}
 	e.dir = dir
-	return dir, true, nil
+	return dir, downloaded, nil
 }
 
 func (e *Embedder) ensureLoaded(ctx context.Context) (*StaticModel, error) {
@@ -245,11 +238,19 @@ func (e *Embedder) ensureLoaded(ctx context.Context) (*StaticModel, error) {
 		return e.model, nil
 	}
 
-	dir, err := ensureModelFiles(ctx, e.opts, e.log)
+	dir, downloaded, err := ensureModelFiles(ctx, e.opts, e.log, false)
 	if err != nil {
 		return nil, err
 	}
 	m, err := LoadDir(dir)
+	if err != nil && !downloaded && !isLocalPathSpec(e.opts.Model) && dir != e.opts.Model {
+		e.log.Warn("cached model2vec failed to load; re-downloading", "model", e.opts.Model, "dir", dir, "error", err)
+		dir, _, dlErr := ensureModelFiles(ctx, e.opts, e.log, true)
+		if dlErr != nil {
+			return nil, fmt.Errorf("load model2vec %q: %w (re-download failed: %v)", e.opts.Model, err, dlErr)
+		}
+		m, err = LoadDir(dir)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("load model2vec %q: %w", e.opts.Model, err)
 	}

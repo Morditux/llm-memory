@@ -1,6 +1,6 @@
 # Multi-machine support (global memory identity + merge)
 
-Status: draft, branch `multi-machine`. Phases 1 (identity) and 2 (export v2) committed; phase 3 (merge import) implemented, uncommitted.
+Status: shipped on `main` (phases 1–3: identity, export v2, and `import --merge`). Subsequent sync-server design lives in `docs/design/sync-server.md` on the `dev` branch.
 
 ## Problem
 
@@ -223,15 +223,10 @@ Findings:
 1. ~~Backfill mechanism~~: decided, SQL-only UUIDv4 (see Design 1).
 2. ~~`updated_at` audit~~: done, see section above. One gap (`Supersede`
    link on the source) and one hard-delete caveat (`PurgeArchived`).
-3. **Clock skew**: is wall-clock LWW acceptable, or do we want a per-row
-   `rev` counter plus `origin`? Wall clock is simpler and matches the
-   single-user, few-machines use case.
-4. **Tombstones** for hard deletes and link removal: phase 1 or later?
-5. **Dedup on first merge**: two machines that independently stored the same
-   fact have different uuids. Merging keeps both. Should `import --merge` also
-   apply the old `(namespace, kind, content)` rule to collapse them, and which
-   uuid wins?
-6. **Transport**: file only for now. Revisit after Bearer auth for `serve`.
+3. ~~**Clock skew**~~: resolved in `docs/design/sync-server.md` (branch `dev`) — wall-clock LWW is kept, with clock-skew checks and timestamp validation on sync.
+4. **Tombstones** for hard deletes and link removal: planned in `docs/design/sync-server.md` (Phase 1, not yet implemented).
+5. ~~**Dedup on first merge**~~: implemented as the twin rule in `Store.Merge` (same namespace, kind, and content not already in the dump; smaller uuid wins; `--no-content-match` disables it).
+6. ~~**Transport**~~: file export/import is shipped; HTTP/HTTPS + JSON sync server design is finalized in `docs/design/sync-server.md` (branch `dev`).
 
 ## Implementation notes (phase 3)
 

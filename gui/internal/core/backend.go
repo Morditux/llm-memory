@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/Morditux/llm-memory/internal/explorer"
+	"github.com/Morditux/llm-memory/internal/hygiene"
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
@@ -30,6 +31,7 @@ type Backend interface {
 	ArchiveNamespace(ctx context.Context, name, reason string) (int64, error)
 	GC(ctx context.Context) (int64, error)
 	Similar(ctx context.Context, id int64) ([]store.Similar, error)
+	Review(ctx context.Context, opts hygiene.Options) (hygiene.Report, error)
 }
 
 var _ Backend = (*explorer.Explorer)(nil)

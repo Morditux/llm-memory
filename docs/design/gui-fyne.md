@@ -1,6 +1,6 @@
 # IHM de bureau Fyne — réplique de l'explorateur web
 
-Statut : proposition · Branche : `gui`
+Statut : implémenté (livré depuis `v1.6.0` dans `gui/`)
 
 ## 1. Objectif
 

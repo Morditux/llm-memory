@@ -33,28 +33,33 @@ type MainWindow struct {
 	ctx  context.Context
 	ctrl *core.Controller
 
-	newBtn  *widget.Button
-	gcBtn   *widget.Button
-	stats   *widget.Label
-	nsList  *widget.List
-	nsItems []store.Namespace
+	newBtn     *widget.Button
+	gcBtn      *widget.Button
+	hygieneBtn *widget.Button
+	stats      *widget.Label
+	nsList     *widget.List
+	nsItems    []store.Namespace
 	// nsRow is the highlighted row of nsList: 0 is "All namespaces".
 	nsRow      int
 	nsPanel    *nsPanel
 	nsPanelBox *fyne.Container
 
-	banner  *widget.Label
-	search  *widget.Entry
-	tags    *widget.Entry
-	kind    *widget.Select
-	arch    *widget.Select
-	list    *widget.List
-	items   []store.Memory
-	empty   *widget.Label
-	pager   *fyne.Container
-	prevBtn *widget.Button
-	nextBtn *widget.Button
-	pageLbl *widget.Label
+	banner        *widget.Label
+	memoriesPane  fyne.CanvasObject
+	hygienePane   *container.Scroll
+	hygieneBox    *fyne.Container
+	hygieneActive bool
+	search        *widget.Entry
+	tags          *widget.Entry
+	kind          *widget.Select
+	arch          *widget.Select
+	list          *widget.List
+	items         []store.Memory
+	empty         *widget.Label
+	pager         *fyne.Container
+	prevBtn       *widget.Button
+	nextBtn       *widget.Button
+	pageLbl       *widget.Label
 
 	// bannerIsErr tells whether the banner shows an error; errors stay until
 	// the next successful load, successes hide after BannerDelay. bannerGen
@@ -128,6 +133,7 @@ func newMainWindow(ctx context.Context, app fyne.App, b core.Backend, updated fu
 		List:       func(r core.ListResult) { ui(func() { w.setList(r) }) },
 		Detail:     func(v core.DetailView) { ui(func() { w.setDetail(v) }) },
 		Similar:    func(v core.SimilarView) { ui(func() { w.setSimilar(v) }) },
+		Hygiene:    func(v core.HygieneView) { ui(func() { w.setHygiene(v) }) },
 		Banner:     func(msg string, isErr bool) { ui(func() { w.showBanner(msg, isErr) }) },
 		Error:      func(err error) { ui(func() { w.showBanner(err.Error(), true) }) },
 	})
@@ -135,11 +141,12 @@ func newMainWindow(ctx context.Context, app fyne.App, b core.Backend, updated fu
 	w.newBtn = widget.NewButton("+ New", w.openCreate)
 	w.newBtn.Importance = widget.HighImportance
 	w.gcBtn = widget.NewButton("Run GC", w.runGC)
+	w.hygieneBtn = widget.NewButton("Hygiene", w.toggleHygiene)
 	w.stats = widget.NewLabel("")
 	w.stats.Importance = widget.LowImportance
 	title := widget.NewLabelWithStyle("llm-memory", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	toolbar := container.NewBorder(nil, nil,
-		container.NewHBox(title, w.newBtn, w.gcBtn), w.stats)
+		container.NewHBox(title, w.newBtn, w.gcBtn, w.hygieneBtn), w.stats)
 
 	w.nsList = w.buildNamespaceList()
 	w.nsPanelBox = container.NewVBox()
@@ -218,7 +225,11 @@ func (w *MainWindow) buildNamespaceList() *widget.List {
 			w.ctrl.SelectNamespace(w.nsItems[i-1].Name)
 		}
 		w.updateNamespacePanel()
-		w.loadList()
+		if w.hygieneActive {
+			w.loadHygiene()
+		} else {
+			w.loadList()
+		}
 	}
 	return l
 }

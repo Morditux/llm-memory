@@ -91,7 +91,17 @@
     .link-jump { cursor: pointer; color: var(--accent); text-decoration: none; }
     .link-jump:hover { text-decoration: underline; }
     .pager { display: flex; justify-content: space-between; align-items: center; margin-top: 0.75rem; font-size: 0.82rem; color: var(--muted); }
-    @media (max-width: 960px) { main { grid-template-columns: 1fr; } aside, section { border-right: none; border-bottom: 1px solid var(--border); } }
+    .hygiene-section { margin-bottom: 1.25rem; }
+    .hygiene-card { padding: 0.75rem; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 0.6rem; background: rgba(30, 41, 59, 0.5); font-size: 0.84rem; }
+    .hygiene-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin: 0.5rem 0; }
+    .hygiene-side { padding: 0.5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+    .hygiene-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-top: 0.5rem; }
+    .budget-bar { height: 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; margin: 0.4rem 0; }
+    .budget-fill { height: 100%; background: var(--green); }
+    .budget-fill.warn { background: var(--amber); }
+    .budget-fill.high { background: var(--red); }
+    .warn-text { color: var(--amber); }
+    @media (max-width: 960px) { main { grid-template-columns: 1fr; } aside, section { border-right: none; border-bottom: 1px solid var(--border); } .hygiene-pair { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -99,6 +109,7 @@
     <h1>llm-memory</h1>
     <button class="primary sm" id="btn-new">+ New</button>
     <button class="sm" id="btn-gc" title="Archive expired TTL memories">Run GC</button>
+    <button class="sm" id="btn-hygiene" title="Inspect duplicates, stale items, broken links, and budget pressure">Hygiene</button>
     <div id="stats">Loading…</div>
   </header>
   <main>
@@ -110,6 +121,7 @@
     <section>
       <div id="status-banner" style="display:none;"></div>
       <div id="create-box" style="display:none;"></div>
+      <div id="memories-pane">
       <div class="toolbar">
         <input id="q" type="search" placeholder="Search memories (FTS / semantic)…" />
         <input id="tag" placeholder="Tags (comma-sep)" style="max-width:150px;" />
@@ -134,6 +146,8 @@
         <span id="page-info"></span>
         <button class="sm" id="btn-next">Next →</button>
       </div>
+      </div>
+      <div id="hygiene-pane" style="display:none;"></div>
     </section>
     <section id="detail">
       <h2>Details</h2>
@@ -142,7 +156,7 @@
   </main>
   <script>
     const PAGE_SIZE = 50;
-    const state = { ns: "", namespaces: [], selectedId: null, diffMode: true, offset: 0 };
+    const state = { ns: "", namespaces: [], selectedId: null, diffMode: true, offset: 0, view: "memories" };
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || "";
     const $ = (id) => document.getElementById(id);
 
@@ -302,7 +316,8 @@
           state.ns = node.dataset.ns;
           state.offset = 0;
           loadNamespaces();
-          loadMemories();
+          if (state.view === "hygiene") loadHygiene();
+          else loadMemories();
         };
       });
       renderNamespacePanel();
@@ -637,12 +652,254 @@
       loadMemories();
     }
 
+    function setView(view) {
+      state.view = view;
+      const isHygiene = view === "hygiene";
+      $("memories-pane").style.display = isHygiene ? "none" : "block";
+      $("hygiene-pane").style.display = isHygiene ? "block" : "none";
+      $("btn-hygiene").className = isHygiene ? "primary sm" : "sm";
+      if (isHygiene) loadHygiene();
+    }
+
+    function renderMemRef(r) {
+      return `
+        <div class="mem-meta">
+          <a class="link-jump" data-jump="${r.id}">#${r.id}</a>
+          <span class="kind">${esc(r.kind)}</span>
+          <span class="imp-${r.importance}">imp:${r.importance}</span>
+        </div>
+        ${r.title ? `<div class="mem-title">${esc(r.title)}</div>` : ""}
+        <div class="mem-preview">${esc(r.snippet || "")}</div>
+      `;
+    }
+
+    async function loadHygiene() {
+      const box = $("hygiene-pane");
+      box.innerHTML = `<p style="color:var(--muted); font-size:0.86rem;">Analyzing memory hygiene…</p>`;
+      try {
+        const params = new URLSearchParams();
+        if (state.ns) params.set("namespace", state.ns);
+        const qs = params.toString();
+        const rep = await api("/api/review" + (qs ? "?" + qs : ""));
+        $("btn-hygiene").textContent = rep.issue_count > 0 ? `Hygiene (${rep.issue_count})` : "Hygiene";
+
+        const scopeLabel = rep.namespace || "All namespaces";
+        const semInfo = rep.semantic_model ? ` · semantic: ${esc(rep.semantic_model)}` : "";
+        const unidx = rep.unindexed_count ? ` · ${rep.unindexed_count} unindexed` : "";
+        let html = `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:1rem; flex-wrap:wrap;">
+            <div>
+              <h2 style="margin:0;">Hygiene Review · ${esc(scopeLabel)}</h2>
+              <div style="font-size:0.8rem; color:var(--muted); margin-top:0.2rem;">
+                ${rep.active_count} active · ${rep.issue_count} issue(s)${semInfo}${unidx}
+              </div>
+            </div>
+            <div style="display:flex; gap:0.4rem;">
+              <button class="sm" id="h-refresh">Refresh</button>
+              <button class="sm" id="h-back">← Memories</button>
+            </div>
+          </div>
+        `;
+
+        // Probable duplicates
+        html += `<div class="hygiene-section"><h2>Probable duplicates (${rep.duplicates.length}${rep.duplicates_truncated ? "+" + rep.duplicates_truncated : ""})</h2>`;
+        if (!rep.duplicates.length) {
+          html += `<p style="color:var(--muted); font-size:0.84rem;">No probable duplicates detected.</p>`;
+        } else {
+          html += rep.duplicates.map((p) => `
+            <div class="hygiene-card">
+              <div class="mem-meta">
+                <span>${esc(p.namespace)}</span>
+                <span class="badge">${Math.round(p.similarity * 100)}% ${esc(p.method)}</span>
+              </div>
+              <div class="hygiene-pair">
+                <div class="hygiene-side">${renderMemRef(p.a)}</div>
+                <div class="hygiene-side">${renderMemRef(p.b)}</div>
+              </div>
+              <div class="hygiene-actions">
+                <button class="sm primary h-supersede" data-keep="${p.a.id}" data-drop="${p.b.id}">Keep #${p.a.id} (supersede #${p.b.id})</button>
+                <button class="sm h-supersede" data-keep="${p.b.id}" data-drop="${p.a.id}">Keep #${p.b.id} (supersede #${p.a.id})</button>
+              </div>
+            </div>
+          `).join("");
+        }
+        html += `</div>`;
+
+        // Stale handoffs
+        html += `<div class="hygiene-section"><h2>Stale handoffs (${rep.stale_handoffs.length})</h2>`;
+        if (!rep.stale_handoffs.length) {
+          html += `<p style="color:var(--muted); font-size:0.84rem;">No stale handoffs.</p>`;
+        } else {
+          html += rep.stale_handoffs.map((h) => `
+            <div class="hygiene-card">
+              <div class="mem-meta">
+                <span>${esc(h.namespace)}</span>
+                <span class="badge warn-text">${h.age_days}d old</span>
+                <span>${esc((h.reasons || []).join("; "))}</span>
+              </div>
+              ${renderMemRef(h.memory)}
+              <div class="hygiene-actions">
+                <button class="sm danger h-archive" data-id="${h.memory.id}">Archive #${h.memory.id}</button>
+              </div>
+            </div>
+          `).join("");
+        }
+        html += `</div>`;
+
+        // Stale tasks
+        html += `<div class="hygiene-section"><h2>Stale tasks (${rep.stale_tasks.length})</h2>`;
+        if (!rep.stale_tasks.length) {
+          html += `<p style="color:var(--muted); font-size:0.84rem;">No stale tasks.</p>`;
+        } else {
+          html += rep.stale_tasks.map((t) => `
+            <div class="hygiene-card">
+              <div class="mem-meta">
+                <span>${esc(t.namespace)}</span>
+                <span class="badge warn-text">${t.age_days}d unchanged</span>
+              </div>
+              ${renderMemRef(t.memory)}
+              <div class="hygiene-actions">
+                <button class="sm danger h-archive" data-id="${t.memory.id}">Archive #${t.memory.id}</button>
+              </div>
+            </div>
+          `).join("");
+        }
+        html += `</div>`;
+
+        // Broken dependencies
+        html += `<div class="hygiene-section"><h2>Broken dependencies (${rep.broken_dependencies.length})</h2>`;
+        if (!rep.broken_dependencies.length) {
+          html += `<p style="color:var(--muted); font-size:0.84rem;">No broken dependencies.</p>`;
+        } else {
+          html += rep.broken_dependencies.map((d) => {
+            const st = d.target_expired && !d.target_archived ? "expired" : "archived";
+            const repl = (d.replaced_by_ids || []).find((rid) => rid !== d.source_id) || 0;
+            return `
+              <div class="hygiene-card">
+                <div class="mem-meta"><span>${esc(d.source_namespace)}</span><span class="archived-tag">target ${st}</span></div>
+                <div>
+                  <a class="link-jump" data-jump="${d.source_id}">#${d.source_id}</a>
+                  ${d.source_title ? `<strong>${esc(d.source_title)}</strong>` : ""}
+                  <span style="color:var(--muted);"> depends_on </span>
+                  <a class="link-jump" data-jump="${d.target_id}">#${d.target_id}</a>
+                  ${d.target_title ? `<span>${esc(d.target_title)}</span>` : ""}
+                </div>
+                <div class="hygiene-actions">
+                  ${repl ? `<button class="sm primary h-repoint" data-src="${d.source_id}" data-old="${d.target_id}" data-new="${repl}">Repoint → #${repl}</button>` : ""}
+                  <button class="sm h-unlink" data-src="${d.source_id}" data-target="${d.target_id}">Unlink</button>
+                  <button class="sm danger h-archive" data-id="${d.source_id}">Archive #${d.source_id}</button>
+                </div>
+              </div>
+            `;
+          }).join("");
+        }
+        html += `</div>`;
+
+        // Budget pressure
+        html += `<div class="hygiene-section"><h2>Briefing budget (${rep.budget.length})</h2>`;
+        if (!rep.budget.length) {
+          html += `<p style="color:var(--muted); font-size:0.84rem;">No active namespaces.</p>`;
+        } else {
+          html += rep.budget.map((b) => {
+            const pct = Math.min(100, Math.max(0, b.usage_percent));
+            const cls = b.high_pressure ? "high" : pct >= 60 ? "warn" : "";
+            const heavy = (b.heavy_memories || []).map((hm) =>
+              `<a class="link-jump" data-jump="${hm.id}">#${hm.id}</a> (${hm.chars} chars)`
+            ).join(", ");
+            return `
+              <div class="hygiene-card">
+                <div style="display:flex; justify-content:space-between; font-size:0.82rem;">
+                  <strong>${esc(b.namespace)}</strong>
+                  <span>${b.used_chars} / ${b.max_chars} chars (${b.usage_percent}%)</span>
+                </div>
+                <div class="budget-bar"><div class="budget-fill ${cls}" style="width:${pct}%"></div></div>
+                <div style="font-size:0.78rem; color:var(--muted);">
+                  ${b.essential_count} essential (${b.essential_chars} chars) · ${b.omitted_count} omitted
+                  ${heavy ? `<br/>Heavy: ${heavy}` : ""}
+                </div>
+              </div>
+            `;
+          }).join("");
+        }
+        html += `</div>`;
+
+        box.innerHTML = html;
+        $("h-refresh").onclick = loadHygiene;
+        $("h-back").onclick = () => setView("memories");
+        box.querySelectorAll(".link-jump").forEach((el) => {
+          el.onclick = () => loadDetail(Number(el.dataset.jump));
+        });
+        box.querySelectorAll(".h-supersede").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              const keep = Number(btn.dataset.keep), drop = Number(btn.dataset.drop);
+              await api(`/api/memories/${keep}/supersede`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ target_id: drop }),
+              });
+              showBanner(`Kept #${keep}, archived #${drop} as superseded`, false);
+              await refresh(keep);
+            } catch (err) { showBanner(err.message, true); }
+          };
+        });
+        box.querySelectorAll(".h-archive").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              const id = Number(btn.dataset.id);
+              await api(`/api/memories/${id}/archive`, { method: "POST" });
+              showBanner(`Archived #${id}`, false);
+              await refresh(state.selectedId);
+            } catch (err) { showBanner(err.message, true); }
+          };
+        });
+        box.querySelectorAll(".h-unlink").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              const src = Number(btn.dataset.src), target = Number(btn.dataset.target);
+              await api(`/api/memories/${src}/links/remove`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ target_id: target, kind: "depends_on" }),
+              });
+              showBanner(`Removed depends_on link #${src} -> #${target}`, false);
+              await refresh(src);
+            } catch (err) { showBanner(err.message, true); }
+          };
+        });
+        box.querySelectorAll(".h-repoint").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              const src = Number(btn.dataset.src), oldId = Number(btn.dataset.old), newId = Number(btn.dataset.new);
+              await api(`/api/memories/${src}/links`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ target_id: newId, kind: "depends_on" }),
+              });
+              await api(`/api/memories/${src}/links/remove`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ target_id: oldId, kind: "depends_on" }),
+              });
+              showBanner(`Repointed #${src} depends_on #${oldId} -> #${newId}`, false);
+              await refresh(src);
+            } catch (err) { showBanner(err.message, true); }
+          };
+        });
+      } catch (err) {
+        box.innerHTML = `<p class="banner err">${esc(err.message)}</p>`;
+      }
+    }
+
     async function refresh(id) {
-      await Promise.all([loadStats(), loadNamespaces(), loadMemories()]);
+      const jobs = [loadStats(), loadNamespaces(), loadMemories()];
+      if (state.view === "hygiene") jobs.push(loadHygiene());
+      await Promise.all(jobs);
       if (id) await loadDetail(id);
     }
 
     $("btn-new").onclick = openCreateForm;
+    $("btn-hygiene").onclick = () => setView(state.view === "hygiene" ? "memories" : "hygiene");
     $("btn-gc").onclick = async () => {
       const res = await api("/api/gc", { method: "POST" });
       showBanner(`GC archived ${res.archived} expired memory(ies)`, false);

@@ -29,6 +29,101 @@ type safetensorsData struct {
 	Mapping    []int     // optional token_id -> embedding row mapping
 }
 
+func parseSafetensorsHeader(f *os.File) (tensors map[string]tensorMeta, dataBase, fileSize int64, err error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("stat safetensors: %w", err)
+	}
+	fileSize = info.Size()
+	if fileSize < 10 {
+		return nil, 0, 0, errors.New("safetensors file too small")
+	}
+
+	var hdrLenBuf [8]byte
+	if _, err := io.ReadFull(f, hdrLenBuf[:]); err != nil {
+		return nil, 0, 0, fmt.Errorf("read safetensors header length: %w", err)
+	}
+	hdrLen := binary.LittleEndian.Uint64(hdrLenBuf[:])
+	if hdrLen < 2 || hdrLen > maxSafetensorsHeader || int64(hdrLen)+8 > fileSize {
+		return nil, 0, 0, fmt.Errorf("invalid safetensors header length %d", hdrLen)
+	}
+
+	hdrBytes := make([]byte, hdrLen)
+	if _, err := io.ReadFull(f, hdrBytes); err != nil {
+		return nil, 0, 0, fmt.Errorf("read safetensors header: %w", err)
+	}
+
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(hdrBytes, &rawMap); err != nil {
+		return nil, 0, 0, fmt.Errorf("parse safetensors header: %w", err)
+	}
+
+	tensors = make(map[string]tensorMeta, len(rawMap))
+	for k, v := range rawMap {
+		if k == "__metadata__" {
+			continue
+		}
+		var tm tensorMeta
+		if err := json.Unmarshal(v, &tm); err != nil {
+			return nil, 0, 0, fmt.Errorf("parse tensor %q metadata: %w", k, err)
+		}
+		tensors[k] = tm
+	}
+	return tensors, int64(8) + int64(hdrLen), fileSize, nil
+}
+
+func validateSafetensorsFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open safetensors: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	tensors, dataBase, fileSize, err := parseSafetensorsHeader(f)
+	if err != nil {
+		return err
+	}
+	embMeta, ok := tensors["embeddings"]
+	if !ok {
+		return errors.New("safetensors missing \"embeddings\" tensor")
+	}
+	if len(embMeta.Shape) != 2 || embMeta.Shape[0] <= 0 || embMeta.Shape[1] <= 0 {
+		return fmt.Errorf("embeddings tensor must be 2D with positive shape, got %v", embMeta.Shape)
+	}
+	embSize, err := dtypeSize(embMeta.DType)
+	if err != nil {
+		return fmt.Errorf("tensor %q: %w", "embeddings", err)
+	}
+	if _, err := validateTensorBounds(dataBase, fileSize, "embeddings", embMeta, embSize); err != nil {
+		return err
+	}
+	if wMeta, ok := tensors["weights"]; ok {
+		if len(wMeta.Shape) != 1 {
+			return fmt.Errorf("weights tensor must be 1D, got %v", wMeta.Shape)
+		}
+		wSize, err := dtypeSize(wMeta.DType)
+		if err != nil {
+			return fmt.Errorf("tensor %q: %w", "weights", err)
+		}
+		if _, err := validateTensorBounds(dataBase, fileSize, "weights", wMeta, wSize); err != nil {
+			return err
+		}
+	}
+	if mMeta, ok := tensors["mapping"]; ok {
+		if len(mMeta.Shape) != 1 {
+			return fmt.Errorf("mapping tensor must be 1D, got %v", mMeta.Shape)
+		}
+		mSize, err := dtypeSize(mMeta.DType)
+		if err != nil {
+			return fmt.Errorf("tensor %q: %w", "mapping", err)
+		}
+		if _, err := validateTensorBounds(dataBase, fileSize, "mapping", mMeta, mSize); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func loadSafetensors(path string) (*safetensorsData, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -36,44 +131,9 @@ func loadSafetensors(path string) (*safetensorsData, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	info, err := f.Stat()
+	tensors, dataBase, fileSize, err := parseSafetensorsHeader(f)
 	if err != nil {
-		return nil, fmt.Errorf("stat safetensors: %w", err)
-	}
-	fileSize := info.Size()
-	if fileSize < 10 {
-		return nil, errors.New("safetensors file too small")
-	}
-
-	var hdrLenBuf [8]byte
-	if _, err := io.ReadFull(f, hdrLenBuf[:]); err != nil {
-		return nil, fmt.Errorf("read safetensors header length: %w", err)
-	}
-	hdrLen := binary.LittleEndian.Uint64(hdrLenBuf[:])
-	if hdrLen < 2 || hdrLen > maxSafetensorsHeader || int64(hdrLen)+8 > fileSize {
-		return nil, fmt.Errorf("invalid safetensors header length %d", hdrLen)
-	}
-
-	hdrBytes := make([]byte, hdrLen)
-	if _, err := io.ReadFull(f, hdrBytes); err != nil {
-		return nil, fmt.Errorf("read safetensors header: %w", err)
-	}
-
-	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(hdrBytes, &rawMap); err != nil {
-		return nil, fmt.Errorf("parse safetensors header: %w", err)
-	}
-
-	tensors := make(map[string]tensorMeta, len(rawMap))
-	for k, v := range rawMap {
-		if k == "__metadata__" {
-			continue
-		}
-		var tm tensorMeta
-		if err := json.Unmarshal(v, &tm); err != nil {
-			return nil, fmt.Errorf("parse tensor %q metadata: %w", k, err)
-		}
-		tensors[k] = tm
+		return nil, err
 	}
 
 	embMeta, ok := tensors["embeddings"]
@@ -84,7 +144,6 @@ func loadSafetensors(path string) (*safetensorsData, error) {
 		return nil, fmt.Errorf("embeddings tensor must be 2D with positive shape, got %v", embMeta.Shape)
 	}
 
-	dataBase := int64(8) + int64(hdrLen)
 	emb, err := readFloatTensor(f, dataBase, fileSize, "embeddings", embMeta)
 	if err != nil {
 		return nil, err
