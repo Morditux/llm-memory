@@ -247,7 +247,7 @@ func (e *Embedder) ensureLoaded(ctx context.Context) (*StaticModel, error) {
 		e.log.Warn("cached model2vec failed to load; re-downloading", "model", e.opts.Model, "dir", dir, "error", err)
 		dir, _, dlErr := ensureModelFiles(ctx, e.opts, e.log, true)
 		if dlErr != nil {
-			return nil, fmt.Errorf("load model2vec %q: %w (re-download failed: %v)", e.opts.Model, err, dlErr)
+			return nil, fmt.Errorf("load model2vec %q: %w (re-download failed: %w)", e.opts.Model, err, dlErr)
 		}
 		m, err = LoadDir(dir)
 	}
