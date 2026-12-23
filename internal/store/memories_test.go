@@ -475,3 +475,34 @@ func TestExpirationTTL(t *testing.T) {
 		t.Fatalf("expired memory after gc: archived=%v, err=%v", got.Archived(), err)
 	}
 }
+
+func TestHistoryCursorSameMillisecond(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	m, err := s.Create(ctx, NewMemory{Kind: KindFact, Content: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Archive(ctx, m.ID, "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Restore(ctx, m.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	if _, err = s.db.ExecContext(ctx, "UPDATE memory_history SET changed_at=?", FormatTime(at)); err != nil {
+		t.Fatal(err)
+	}
+	since := at.Add(-time.Second)
+	var cursor int64
+	for _, want := range []Action{ActionCreate, ActionArchive, ActionRestore} {
+		page, err := s.Changes(ctx, DefaultNamespace, since, cursor, 1)
+		if err != nil || len(page) != 1 || page[0].Action != want {
+			t.Fatalf("expected %s, got %+v: %v", want, page, err)
+		}
+		since, cursor = page[0].ChangedAt, page[0].ID
+	}
+	if page, err := s.Changes(ctx, DefaultNamespace, at, 0, 1); err != nil || len(page) != 0 {
+		t.Fatalf("exclusive since: %+v %v", page, err)
+	}
+}

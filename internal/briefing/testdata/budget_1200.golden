@@ -29,9 +29,8 @@ The schema is in place, search works.
 
 ## Recent decisions
 - #19 **Décision 12**: Contenu de la décision numéro 12, avec sa raison.
-- #18 **Décision 11**: Contenu de la décision numéro 11, avec sa raison.
-- #17 **Décision 10**: Contenu de la décision numéro 10, avec sa raison.
-- … 9 more, use recall (kinds: decision)
+- … 11 more, use recall (kinds: decision)
 
 ## Recent facts
-- … 3 more, use recall (kinds: fact)
+- #23 Un fait très long qui doit être coupé dans la liste. Un fait très long qui doit être coupé dans la liste. Un fait très long qui doit être…
+- … 2 more, use recall (kinds: fact)

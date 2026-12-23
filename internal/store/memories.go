@@ -127,6 +127,18 @@ func (s *Store) Create(ctx context.Context, in NewMemory) (Memory, error) {
 // CreateDetailed is Create, also returning the ids archived by the call
 // (Supersedes and replaced handoffs).
 func (s *Store) CreateDetailed(ctx context.Context, in NewMemory) (Memory, []int64, error) {
+	return s.createDetailed(ctx, in, false)
+}
+
+// Consolidate replaces a set of active memories in one namespace atomically.
+func (s *Store) Consolidate(ctx context.Context, in NewMemory) (Memory, []int64, error) {
+	if len(in.Supersedes) < 2 || len(in.Supersedes) > 50 || in.Kind == KindHandoff {
+		return Memory{}, nil, &ValidationError{Field: "merge", Msg: "provide 2 to 50 sources and a non-handoff kind"}
+	}
+	return s.createDetailed(ctx, in, true)
+}
+
+func (s *Store) createDetailed(ctx context.Context, in NewMemory, merge bool) (Memory, []int64, error) {
 	ns := in.Namespace
 	if strings.TrimSpace(ns) == "" {
 		ns = DefaultNamespace
@@ -164,6 +176,20 @@ func (s *Store) CreateDetailed(ctx context.Context, in NewMemory) (Memory, []int
 	var out Memory
 	archived := []int64{}
 	err = s.withTx(ctx, func(tx *sql.Tx) error {
+		if merge {
+			seen := map[int64]bool{}
+			now := time.Now()
+			for _, id := range in.Supersedes {
+				m, err := getMemory(ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				if seen[id] || m.Namespace != ns || m.Archived() || m.Expired(now) || m.Kind == KindHandoff {
+					return &StateError{ID: id, Msg: "cannot merge: use distinct active non-handoff sources from the target namespace"}
+				}
+				seen[id] = true
+			}
+		}
 		if err := ensureNamespace(ctx, tx, ns); err != nil {
 			return err
 		}

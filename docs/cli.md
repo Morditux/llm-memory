@@ -42,13 +42,17 @@ With `--listen`, it serves Streamable HTTP on `/mcp` and `/healthz`.
 | --- | --- |
 | `--listen ADDR` | Serve Streamable HTTP MCP on this address (e.g. `127.0.0.1:8766`) |
 | `--stateless` | Disable MCP session tracking in HTTP mode |
-| `--read-only` | Expose only read-only tools (`get_context`, `recall`, `get_memory`, `list_namespaces`) |
+| `--read-only` | Expose the nine read tools. Hide `remember`, `merge_memories`, `update_memory`, `forget` and `handoff` |
 
-#### `llm-memory context [--max-chars N] [--focus Q] [--json]`
+#### `llm-memory context [--max-chars N] [--max-tokens N] [--context-window N] [--focus Q] [--json]`
 
-Prints exactly the briefing `get_context` would return for the selected namespace.
-`--max-chars` defaults to `6000`; `--focus` prioritises relevant memories (with semantic search
-when enabled).
+Prints the selected namespace's briefing without the running MCP server's in-memory
+read counts. `--focus` prioritizes relevant memories, including semantic matches when enabled.
+The default budget is 6,000 characters. With `--context-window N` the automatic budget
+is 5% of the model window in tokens. Explicit `--max-chars` or `--max-tokens` limits
+override it, using the tighter limit when both are given. `--json` includes
+`max_chars`, `used_chars` and `estimated_tokens` (one token per four characters).
+See [briefing budgets](user-guide.md#fit-a-briefing-to-a-model) for ranges and examples.
 
 #### `llm-memory ui [--addr 127.0.0.1:8765]`
 

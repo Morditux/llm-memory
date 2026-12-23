@@ -43,7 +43,7 @@ type Options struct {
 	// Searcher replaces the full-text engine of recall (semantic search,
 	// phase 6). nil = store.Search, the v1 behaviour.
 	Searcher Searcher
-	// ReadOnly omits write tools (remember, update_memory, forget, handoff).
+	// ReadOnly omits all write tools.
 	ReadOnly bool
 }
 
@@ -53,6 +53,7 @@ type Searcher interface {
 }
 
 type srv struct {
+	reads     readCounts
 	store     *store.Store
 	search    Searcher
 	semantic  bool
@@ -62,7 +63,7 @@ type srv struct {
 	log       *slog.Logger
 }
 
-// New builds the MCP server with its tools (8 by default, 4 when ReadOnly is true).
+// New builds the MCP server with its tools (14 by default, 9 when ReadOnly is true).
 func New(st *store.Store, opts Options) (*mcp.Server, error) {
 	s := &srv{store: st, search: opts.Searcher, semantic: opts.Searcher != nil,
 		readOnly: opts.ReadOnly, defaultNS: opts.DefaultNamespace, source0: strings.TrimSpace(opts.Source), log: opts.Logger}
@@ -132,6 +133,8 @@ func (s *srv) register(server *mcp.Server) error {
 	maxChars := float64(briefing.MinMaxChars)
 	getContextSchema, err := inputSchema[GetContextInput](func(p map[string]*jsonschema.Schema) {
 		bounds(p["max_chars"], maxChars, 100000)
+		bounds(p["max_tokens"], 100, 25000)
+		p["context_window"].Minimum = ptr(2000.0)
 	})
 	if err != nil {
 		return err
@@ -206,7 +209,40 @@ func (s *srv) register(server *mcp.Server) error {
 		Annotations: readOnly("List namespaces"),
 	}, s.listNamespaces)
 
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "preview_context",
+		Description: "Simulate get_context with the same inputs and inspect character usage, estimated tokens, omissions and handoff staleness.",
+		InputSchema: getContextSchema,
+		Annotations: readOnly("Preview briefing"),
+	}, s.previewContext)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_changes",
+		Description: "Page through memory history since a timestamp, oldest first, including archives and restores.",
+		Annotations: readOnly("Memory changes"),
+	}, s.getChanges)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "explain_recall",
+		Description: "Run recall with ranking details, lexical and semantic ranks, importance and scores.",
+		InputSchema: recallSchema,
+		Annotations: readOnly("Explain search"),
+	}, s.explainRecall)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_related",
+		Description: "Explore incoming and outgoing links breadth first, including archived sources. Returns one shortest path per neighbor.",
+		Annotations: readOnly("Explore links"),
+	}, s.getRelated)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "find_conflicts",
+		Description: "Flag possible contradictions by title, setting or polarity. Inspect both memories before deciding. Heuristic only.",
+		Annotations: readOnly("Check for conflicts"),
+	}, s.findConflicts)
+
 	if !s.readOnly {
+		mcp.AddTool(server, &mcp.Tool{
+			Name:        "merge_memories",
+			Description: "Store a supplied synthesis and archive all named sources atomically with supersedes links. Read the sources first. Never include secrets.",
+			Annotations: writes("Merge memories", true),
+		}, s.mergeMemories)
 		mcp.AddTool(server, &mcp.Tool{
 			Name: "remember",
 			Description: "Store one durable memory shared with other assistants: a decision and its reason, a lasting user preference, " +

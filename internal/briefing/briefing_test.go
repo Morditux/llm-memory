@@ -384,3 +384,41 @@ func TestBuildDetailedMetrics(t *testing.T) {
 		t.Errorf("unexpected handoff fields: %+v", res)
 	}
 }
+
+func TestAdaptiveBudget(t *testing.T) {
+	s := newStore(t)
+	mustCreate(t, s, store.NewMemory{Kind: store.KindHandoff, Content: strings.Repeat("étape ", 1100)})
+	for _, k := range []store.Kind{store.KindTaskState, store.KindPreference, store.KindDecision, store.KindFact} {
+		mustCreate(t, s, store.NewMemory{Kind: k, Content: "visible " + string(k)})
+	}
+	for _, tc := range []struct{ chars, tokens, window, want int }{
+		{0, 0, 0, 6000}, {0, 0, 10000, 2000}, {0, 0, 1000000, 100000}, {1500, 500, 8000, 1500}, {3000, 500, 8000, 2000},
+	} {
+		r, err := BuildDetailed(t.Context(), s, Options{MaxChars: tc.chars, MaxTokens: tc.tokens, ContextWindow: tc.window})
+		if err != nil || r.MaxChars != tc.want || r.UsedChars != utf8.RuneCountInString(r.Text) || r.UsedChars > tc.want || r.EstimatedTokens != (r.UsedChars+3)/4 || strings.Count(r.Text, "visible ") != 4 {
+			t.Fatalf("budget %+v: %v, %s", tc, err, r.Text)
+		}
+	}
+	for _, opt := range []Options{{MaxTokens: 99}, {ContextWindow: 1000}, {MaxTokens: 25001}} {
+		if _, err := BuildDetailed(t.Context(), s, opt); err == nil {
+			t.Errorf("accepted %+v", opt)
+		}
+	}
+}
+
+func TestRankSignals(t *testing.T) {
+	now := time.Now()
+	ms := []store.Memory{{ID: 1, Importance: 1, UpdatedAt: now}, {ID: 2, Importance: 2, UpdatedAt: now.Add(-40 * 24 * time.Hour)}, {ID: 3, Importance: 2, UpdatedAt: now}}
+	rank(ms, nil, nil, now)
+	if ms[0].ID != 3 || ms[1].ID != 1 {
+		t.Fatalf("recency: %+v", ms)
+	}
+	rank(ms, []store.Memory{ms[2]}, nil, now)
+	if ms[0].ID != 2 {
+		t.Fatalf("focus: %+v", ms)
+	}
+	rank(ms, nil, map[int64]int{1: 6}, now)
+	if ms[0].ID != 1 {
+		t.Fatalf("reads: %+v", ms)
+	}
+}

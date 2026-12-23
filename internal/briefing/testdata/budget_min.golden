@@ -3,13 +3,8 @@
 20 active memories · last activity <DATE> (claude-desktop)
 Use the ids (#42) with get_memory, update_memory and forget.
 
-## Latest handoff (#25, claude-desktop, <DATE>)
-#### Summary
-The schema is in place, search works.
+## Latest handoff: #25 (no room left, get_memory #25)
 
-#### Next steps
-- write the briefing
-- wire the MCP server
-
-#### Open questions
-- duplicate threshold?
+## Essential (importance 3)
+- #20 [decision] **Base de données**: PostgreSQL plutôt que MySQL, pour le support JSONB.
+- … 1 more, use recall

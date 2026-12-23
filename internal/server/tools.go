@@ -13,7 +13,6 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/Morditux/llm-memory/internal/briefing"
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
@@ -60,19 +59,22 @@ func ts(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // GetContextInput is the input of get_context.
 type GetContextInput struct {
-	Namespace string `json:"namespace,omitempty" jsonschema:"Project namespace (e.g. the repository name). Omit to use the server default."`
-	MaxChars  int    `json:"max_chars,omitempty" jsonschema:"Character budget of the briefing. Default 6000."`
-	Focus     string `json:"focus,omitempty" jsonschema:"Optional topic or query to surface relevant memories in the briefing."`
+	MaxTokens     int    `json:"max_tokens,omitempty" jsonschema:"Approximate token budget (100–25000) at four characters per token. The tighter explicit budget wins."`
+	ContextWindow int    `json:"context_window,omitempty" jsonschema:"Client model window in tokens (at least 2000). Without explicit budgets reserve 5 percent for memory."`
+	Since         string `json:"since,omitempty" jsonschema:"RFC3339 timestamp for a changes-only briefing in this namespace. Omit focus when set."`
+	Namespace     string `json:"namespace,omitempty" jsonschema:"Project namespace (e.g. the repository name). Omit to use the server default."`
+	MaxChars      int    `json:"max_chars,omitempty" jsonschema:"Character budget of the briefing. Default 6000."`
+	Focus         string `json:"focus,omitempty" jsonschema:"Optional topic or query to surface relevant memories in the briefing."`
 }
 
 func (s *srv) getContext(ctx context.Context, req *mcp.CallToolRequest, in GetContextInput) (*mcp.CallToolResult, any, error) {
 	ns := s.namespace(in.Namespace)
-	text, err := briefing.Build(ctx, s.store, briefing.Options{Namespace: ns, MaxChars: in.MaxChars, Focus: in.Focus, Searcher: s.search})
+	result, err := s.buildContext(ctx, in)
 	if err != nil {
 		return nil, nil, s.toolError(ctx, req, "get_context", err)
 	}
 	s.logCall(ctx, req, "get_context", "namespace", ns)
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: result.Text}}}, nil, nil
 }
 
 // ---- remember ---------------------------------------------------------------
@@ -84,7 +86,7 @@ type RememberInput struct {
 	Namespace  string   `json:"namespace,omitempty" jsonschema:"Project namespace; created if new (lowercase, spaces become dashes). Use global for cross-project preferences. Omit for the server default."`
 	Title      string   `json:"title,omitempty" jsonschema:"One-line summary shown in briefings and lists. Recommended."`
 	Tags       []string `json:"tags,omitempty" jsonschema:"Lowercase keywords that help recall."`
-	Importance int      `json:"importance,omitempty" jsonschema:"1 = low, 2 = normal (default), 3 = essential: always shown by get_context. Use 3 sparingly."`
+	Importance int      `json:"importance,omitempty" jsonschema:"1 = low, 2 = normal (default), 3 = essential: prioritized by get_context. Use 3 sparingly."`
 	Supersedes []int64  `json:"supersedes,omitempty" jsonschema:"IDs of memories this one replaces; they are archived in the same operation."`
 	RelatedTo  []int64  `json:"related_to,omitempty" jsonschema:"IDs of related memories to link (relates_to)."`
 	DependsOn  []int64  `json:"depends_on,omitempty" jsonschema:"IDs of memories this one depends on (depends_on)."`
@@ -204,11 +206,15 @@ type RecallOutput struct {
 	Hint    string       `json:"hint,omitempty"`
 }
 
-func (s *srv) recall(ctx context.Context, req *mcp.CallToolRequest, in RecallInput) (*mcp.CallToolResult, RecallOutput, error) {
-	res, err := s.search.Search(ctx, store.SearchQuery{
+func (in RecallInput) query() store.SearchQuery {
+	return store.SearchQuery{
 		Query: in.Query, Namespace: in.Namespace, Kinds: kinds(in.Kinds), Tags: in.Tags,
 		IncludeArchived: in.IncludeArchived, Limit: in.Limit,
-	})
+	}
+}
+
+func (s *srv) recall(ctx context.Context, req *mcp.CallToolRequest, in RecallInput) (*mcp.CallToolResult, RecallOutput, error) {
+	res, err := s.search.Search(ctx, in.query())
 	if err != nil {
 		return nil, RecallOutput{}, s.toolError(ctx, req, "recall", err)
 	}
@@ -307,6 +313,7 @@ func (s *srv) getMemory(ctx context.Context, req *mcp.CallToolRequest, in GetMem
 			})
 		}
 	}
+	s.reads.record(m.ID)
 	s.logCall(ctx, req, "get_memory", "id", in.ID)
 	return nil, out, nil
 }
@@ -331,7 +338,7 @@ type UpdateMemoryInput struct {
 	Content      *string           `json:"content,omitempty" jsonschema:"New full content (replaces the old one; the old version stays in history)."`
 	Title        *string           `json:"title,omitempty" jsonschema:"New one-line title; empty string removes it."`
 	Tags         *[]string         `json:"tags,omitempty" jsonschema:"New complete tag list (replaces the old one)."`
-	Importance   *int              `json:"importance,omitempty" jsonschema:"1 = low, 2 = normal, 3 = always shown by get_context."`
+	Importance   *int              `json:"importance,omitempty" jsonschema:"1 = low, 2 = normal, 3 = prioritized by get_context."`
 	Kind         *string           `json:"kind,omitempty" jsonschema:"New kind."`
 	Namespace    *string           `json:"namespace,omitempty" jsonschema:"Move to this namespace (created if new)."`
 	ExpiresIn    string            `json:"expires_in,omitempty" jsonschema:"New TTL duration (e.g. 24h, 7d)."`

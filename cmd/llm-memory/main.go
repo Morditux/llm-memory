@@ -38,7 +38,7 @@ const usage = `llm-memory — shared memory for LLM clients (MCP server over std
 Usage:
   llm-memory [serve] [--listen ADDR] [--stateless] [--read-only] [flags]
                                              start the MCP server (stdio by default, or Streamable HTTP with --listen)
-  llm-memory context [--namespace X] [--max-chars N] [--focus Q] [--json]
+  llm-memory context [--namespace X] [--max-chars N] [--max-tokens N] [--context-window N] [--focus Q] [--json]
                                              print the briefing get_context would return
   llm-memory remember --kind K [--title T] [--tag T[,T]] [--importance N] [--supersedes ID[,ID]] [--expires-in D] [--json] <content|->
                                              create a memory from the command line
@@ -342,7 +342,9 @@ func (a app) cmdVersion(_ context.Context, args []string) error {
 func (a app) cmdContext(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("context")
 	flags := config.Register(fs)
-	maxChars := fs.Int("max-chars", briefing.DefaultMaxChars, "character budget of the briefing")
+	maxChars := fs.Int("max-chars", 0, "character budget of the briefing (default 6000)")
+	maxTokens := fs.Int("max-tokens", 0, "estimated token budget (100 to 25000)")
+	window := fs.Int("context-window", 0, "model window in tokens, reserve 5% unless a budget is specified")
 	focus := fs.String("focus", "", "optional topic or query to prioritize relevant memories")
 	asJSON := fs.Bool("json", false, "output as JSON")
 	if _, err := parse(fs, args, 0, 0); err != nil {
@@ -362,18 +364,23 @@ func (a app) cmdContext(ctx context.Context, args []string) error {
 			searcher = eng
 		}
 	}
-	text, err := briefing.Build(ctx, st, briefing.Options{Namespace: cfg.Namespace, MaxChars: *maxChars, Focus: *focus, Searcher: searcher})
+	result, err := briefing.BuildDetailed(ctx, st, briefing.Options{
+		Namespace: cfg.Namespace, MaxChars: *maxChars, MaxTokens: *maxTokens, ContextWindow: *window, Focus: *focus, Searcher: searcher,
+	})
 	if err != nil {
 		return err
 	}
 	if *asJSON {
 		ns, _ := store.NormalizeNamespace(cfg.Namespace)
 		return writeJSON(a.stdout, struct {
-			Namespace string `json:"namespace"`
-			Briefing  string `json:"briefing"`
-		}{Namespace: ns, Briefing: text})
+			Namespace       string `json:"namespace"`
+			Briefing        string `json:"briefing"`
+			MaxChars        int    `json:"max_chars"`
+			UsedChars       int    `json:"used_chars"`
+			EstimatedTokens int    `json:"estimated_tokens"`
+		}{Namespace: ns, Briefing: result.Text, MaxChars: result.MaxChars, UsedChars: result.UsedChars, EstimatedTokens: result.EstimatedTokens})
 	}
-	fmt.Fprint(a.stdout, text)
+	fmt.Fprint(a.stdout, result.Text)
 	return nil
 }
 

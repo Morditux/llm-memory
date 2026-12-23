@@ -96,6 +96,9 @@ func TestFusionRanksBothSignals(t *testing.T) {
 	if len(res) == 0 || res[0].ID != f.deploy.ID {
 		t.Fatalf("docker: %v", ids(res))
 	}
+	if res[0].LexicalRank != 1 || res[0].SemanticRank == 0 || res[0].Cosine <= 0 {
+		t.Fatalf("missing hybrid search signals: %+v", res[0])
+	}
 	if !strings.Contains(res[0].Snippet, "**Docker**") {
 		t.Errorf("FTS snippet should be kept: %q", res[0].Snippet)
 	}

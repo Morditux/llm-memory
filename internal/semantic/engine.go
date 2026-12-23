@@ -242,6 +242,13 @@ func (e *Engine) fuse(ctx context.Context, fts []store.SearchResult, nearest []s
 			byID[id] = store.SearchResult{Memory: m, Snippet: store.FirstWords(m.Content)}
 		}
 	}
+	for i, n := range nearest {
+		if r, ok := byID[n.id]; ok {
+			r.SemanticRank = i + 1
+			r.Cosine = n.score
+			byID[n.id] = r
+		}
+	}
 	out := make([]store.SearchResult, 0, len(byID))
 	for id, r := range byID {
 		weight := 1.0
@@ -251,6 +258,7 @@ func (e *Engine) fuse(ctx context.Context, fts []store.SearchResult, nearest []s
 		case 1:
 			weight = 0.90
 		}
+		r.Scoring = "weighted_rrf"
 		r.Score = -(rrf[id] * weight) // keep "lower is better", like bm25
 		out = append(out, r)
 	}

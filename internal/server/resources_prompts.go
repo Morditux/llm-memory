@@ -99,7 +99,7 @@ func (s *srv) readContextResource(ctx context.Context, req *mcp.ReadResourceRequ
 	default:
 		return nil, mcp.ResourceNotFoundError(uri)
 	}
-	text, err := briefing.Build(ctx, s.store, briefing.Options{Namespace: ns, Searcher: s.search})
+	text, err := briefing.Build(ctx, s.store, briefing.Options{Namespace: ns, Searcher: s.search, Reads: s.reads.snapshot()})
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,7 @@ func (s *srv) promptBriefing(ctx context.Context, req *mcp.GetPromptRequest) (*m
 		rawNS = req.Params.Arguments["namespace"]
 	}
 	ns := s.namespace(rawNS)
-	text, err := briefing.Build(ctx, s.store, briefing.Options{Namespace: ns, Searcher: s.search})
+	text, err := briefing.Build(ctx, s.store, briefing.Options{Namespace: ns, Searcher: s.search, Reads: s.reads.snapshot()})
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +205,7 @@ func (s *srv) promptConsolidate(ctx context.Context, req *mcp.GetPromptRequest) 
 	} else {
 		guidance = "Inspect the flagged memories with `get_memory` before proposing changes. " +
 			"Present a concise cleanup plan and wait for user confirmation before mutating memories, then apply approved actions: " +
-			"merge duplicates with `remember(..., supersedes=[...])`, update stale entries or broken `depends_on` links with `update_memory`, " +
+			"merge duplicates with `merge_memories`, update stale entries or broken `depends_on` links with `update_memory`, " +
 			"and archive obsolete handoffs or finished tasks with `forget(id, reason=...)`."
 	}
 	return &mcp.GetPromptResult{

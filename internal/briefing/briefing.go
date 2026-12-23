@@ -31,21 +31,25 @@ type Searcher interface {
 
 // Options configures Build.
 type Options struct {
-	Namespace string   // default "global"
-	MaxChars  int      // default 6000, minimum 400
-	Focus     string   // optional topic/query to prioritize relevant memories
-	Searcher  Searcher // optional search backend for Focus; defaults to st
+	Namespace     string // default "global"
+	MaxChars      int    // default 6000, minimum 400
+	MaxTokens     int
+	ContextWindow int
+	Reads         map[int64]int
+	Focus         string   // optional topic/query to prioritize relevant memories
+	Searcher      Searcher // optional search backend for Focus; defaults to st
 }
 
 // Result holds the rendered briefing together with budget and staleness diagnostics.
 type Result struct {
-	Text          string
-	UsedChars     int
-	MaxChars      int
-	OmittedCount  int
-	HandoffID     int64
-	HandoffStale  bool
-	NewerMemories int
+	Text            string
+	EstimatedTokens int
+	UsedChars       int
+	MaxChars        int
+	OmittedCount    int
+	HandoffID       int64
+	HandoffStale    bool
+	NewerMemories   int
 }
 
 // Build loads the namespace and renders its briefing. If a valid namespace does
@@ -62,6 +66,10 @@ func Build(ctx context.Context, st *store.Store, opt Options) (string, error) {
 // BuildDetailed loads the namespace, renders its briefing and returns budget
 // and staleness diagnostics.
 func BuildDetailed(ctx context.Context, st *store.Store, opt Options) (Result, error) {
+	budget, err := Budget(opt.MaxChars, opt.MaxTokens, opt.ContextWindow)
+	if err != nil {
+		return Result{}, err
+	}
 	nsName := opt.Namespace
 	if strings.TrimSpace(nsName) == "" {
 		nsName = store.DefaultNamespace
@@ -116,7 +124,11 @@ func BuildDetailed(ctx context.Context, st *store.Store, opt Options) (Result, e
 			d.others = append(d.others, n)
 		}
 	}
-	return render(d, opt.MaxChars), nil
+	now := time.Now()
+	rank(d.active, d.relevant, opt.Reads, now)
+	rank(d.global, nil, opt.Reads, now)
+	rank(d.relevant, d.relevant, opt.Reads, now)
+	return render(d, budget), nil
 }
 
 // data is everything render needs; render itself does no I/O.
@@ -147,14 +159,17 @@ func render(d data, maxChars int) Result {
 	if d.last != nil {
 		status += fmt.Sprintf(" · last activity %s (%s)", date(d.last.UpdatedAt), d.last.UpdatedBy)
 	}
-	w.force(status + "\n")
-	w.force("Use the ids (#42) with get_memory, update_memory and forget.\n")
+	w.add(status + "\n")
+	w.add("Use the ids (#42) with get_memory, update_memory and forget.\n")
 
 	if len(d.active) == 0 && len(d.global) == 0 {
-		w.force(welcome)
+		if !w.add(welcome) {
+			w.add("\nNo memory stored yet. Use remember to create one.\n")
+		}
 		w.footer(d.others)
 		res.Text = w.String()
 		res.UsedChars = w.used
+		res.EstimatedTokens = (w.used + 3) / 4
 		return res
 	}
 	if len(d.active) == 0 {
@@ -163,7 +178,8 @@ func render(d data, maxChars int) Result {
 
 	shown := map[int64]bool{} // already placed in an earlier section
 
-	// 2. Latest active handoff, full text.
+	// 2. Keep space for other sections when a long handoff would crowd them out.
+	var handoff *store.Memory
 	for _, m := range d.active {
 		if m.Kind == store.KindHandoff {
 			shown[m.ID] = true
@@ -171,11 +187,23 @@ func render(d data, maxChars int) Result {
 			res.HandoffID = m.ID
 			res.NewerMemories = newer
 			res.HandoffStale = newer > 0
-			w.handoff(m, newer)
+			handoff = &m
 			break
 		}
 	}
 
+	type section struct {
+		title string
+		lines []string
+		extra int
+		kind  string
+	}
+	var sections []section
+	queue := func(title string, lines []string, extra int, kind string) {
+		if len(lines) > 0 {
+			sections = append(sections, section{title, lines, extra, kind})
+		}
+	}
 	// 3. Importance 3, all kinds (namespace, then global).
 	var imp []string
 	for _, src := range []struct {
@@ -189,7 +217,7 @@ func render(d data, maxChars int) Result {
 			}
 		}
 	}
-	w.section("Essential (importance 3)", imp, 0, "")
+	queue("Essential (importance 3)", imp, 0, "")
 
 	// 3b. Contextualized focus results, if requested.
 	if d.focus != "" && len(d.relevant) > 0 {
@@ -200,31 +228,70 @@ func render(d data, maxChars int) Result {
 				rel = append(rel, item(m, fmt.Sprintf("[%s] ", m.Kind), false))
 			}
 		}
-		w.section(fmt.Sprintf("Relevant to %q", d.focus), rel, 0, "")
+		queue(fmt.Sprintf("Relevant to %q", d.focus), rel, 0, "")
 	}
 
 	// 4. Active task states.
 	tasks, _ := pick(d.active, store.KindTaskState, shown, -1, false)
-	w.section("Ongoing tasks", tasks, 0, "task_state")
+	queue("Ongoing tasks", tasks, 0, "task_state")
 
 	// 5. Preferences: namespace, then global.
 	prefs, _ := pick(d.active, store.KindPreference, shown, -1, false)
 	if isGlobal {
-		w.section("Preferences", prefs, 0, "preference")
+		queue("Preferences", prefs, 0, "preference")
 	} else {
-		w.section("Project preferences", prefs, 0, "preference")
+		queue("Project preferences", prefs, 0, "preference")
 		gprefs, _ := pick(d.global, store.KindPreference, shown, -1, false)
-		w.section("Global preferences", gprefs, 0, "preference")
+		queue("Global preferences", gprefs, 0, "preference")
 	}
 
-	// 6. Ten most recent decisions.
+	// 6. Ten highest-ranked decisions.
 	decisions, more := pick(d.active, store.KindDecision, shown, maxRecent, false)
-	w.section("Recent decisions", decisions, more, "decision")
+	queue("Recent decisions", decisions, more, "decision")
 
-	// 7. Ten most recent facts (title only when there is one).
+	// 7. Ten highest-ranked facts (title only when there is one).
 	facts, more := pick(d.active, store.KindFact, shown, maxRecent, true)
-	w.section("Recent facts", facts, more, "fact")
+	queue("Recent facts", facts, more, "fact")
 
+	// Use the entire spare budget for the handoff if everything else fits.
+	// Otherwise leave at least 60% of the space after the header to the lists.
+	if handoff != nil {
+		need := 0
+		for _, sec := range sections {
+			need += utf8.RuneCountInString("\n## " + sec.title + "\n")
+			for _, line := range sec.lines {
+				need += utf8.RuneCountInString(line)
+			}
+			if sec.extra > 0 {
+				need += utf8.RuneCountInString(omittedNote(sec.extra, sec.kind))
+			}
+		}
+		w.max = max(maxChars-need, w.used+(maxChars-w.used)*2/5)
+		w.handoff(*handoff, res.NewerMemories)
+		w.max = maxChars
+	}
+
+	// Reserve space for the first item of each remaining section. When
+	// there is too little space for all headings, favor earlier sections.
+	share := (maxChars - w.used) / max(1, len(sections))
+	reserve := make([]int, len(sections))
+	reserved := 0
+	if share >= 100 {
+		for i, sec := range sections {
+			size := utf8.RuneCountInString("\n## " + sec.title + "\n" + sec.lines[0])
+			if len(sec.lines)+sec.extra > 1 {
+				size += utf8.RuneCountInString(omittedNote(len(sec.lines)+sec.extra-1, sec.kind))
+			}
+			reserve[i] = min(share, size)
+			reserved += reserve[i]
+		}
+	}
+	for i, sec := range sections {
+		reserved -= reserve[i]
+		w.max = maxChars - reserved
+		w.section(sec.title, sec.lines, sec.extra, sec.kind)
+	}
+	w.max = maxChars
 	// Remaining kinds (notes, older handoffs) are only counted.
 	notes := 0
 	for _, m := range d.active {
@@ -244,6 +311,7 @@ func render(d data, maxChars int) Result {
 	w.footer(d.others)
 	res.Text = w.String()
 	res.UsedChars = w.used
+	res.EstimatedTokens = (w.used + 3) / 4
 	res.OmittedCount = w.omitted
 	return res
 }
@@ -367,6 +435,21 @@ func (w *writer) section(title string, lines []string, extra int, kind string) {
 			continue
 		}
 		// Fits: reserved when the previous line (or the heading) was accepted.
+		// Include a useful excerpt of the first item even in a tight section.
+		if i == 0 {
+			room := w.max - w.used
+			if rest > 0 {
+				room -= utf8.RuneCountInString(omittedNote(rest, kind))
+			}
+			if room >= 48 && utf8.RuneCountInString(line) > room {
+				w.force(string([]rune(line)[:room-2]) + "…\n")
+				if rest > 0 {
+					w.add(omittedNote(rest, kind))
+				}
+				w.omitted += len(lines) - 1
+				return
+			}
+		}
 		w.force(omittedNote(total-i, kind))
 		w.omitted += len(lines) - i
 		return

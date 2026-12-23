@@ -1553,3 +1553,15 @@ func TestCLIReviewInteractive(t *testing.T) {
 		t.Errorf("expected 0 broken deps after triage, got %+v", rep.BrokenDependencies)
 	}
 }
+
+func TestContextTokenBudget(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "mem.db")
+	data := cliOK(t, "context", "--db", db, "--context-window", "16000", "--max-tokens", "100", "--json")
+	var result struct {
+		MaxChars int `json:"max_chars"`
+		Tokens   int `json:"estimated_tokens"`
+	}
+	if err := json.Unmarshal([]byte(data), &result); err != nil || result.MaxChars != 400 || result.Tokens > 100 || result.Tokens == 0 {
+		t.Fatalf("context: %v %s", err, data)
+	}
+}

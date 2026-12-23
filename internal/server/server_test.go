@@ -131,7 +131,7 @@ func TestListTools(t *testing.T) {
 		byName[tool.Name] = tool
 	}
 	slices.Sort(names)
-	want := []string{"forget", "get_context", "get_memory", "handoff", "list_namespaces", "recall", "remember", "update_memory"}
+	want := []string{"explain_recall", "find_conflicts", "forget", "get_changes", "get_context", "get_memory", "get_related", "handoff", "list_namespaces", "merge_memories", "preview_context", "recall", "remember", "update_memory"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)
 	}
@@ -156,12 +156,12 @@ func TestListTools(t *testing.T) {
 		}
 	}
 
-	for _, n := range []string{"get_context", "recall", "get_memory", "list_namespaces"} {
+	for _, n := range []string{"get_context", "recall", "get_memory", "list_namespaces", "get_changes", "explain_recall", "get_related", "find_conflicts", "preview_context"} {
 		if a := byName[n].Annotations; a == nil || !a.ReadOnlyHint {
 			t.Errorf("%s should be readOnly", n)
 		}
 	}
-	for _, n := range []string{"remember", "update_memory", "forget", "handoff"} {
+	for _, n := range []string{"remember", "update_memory", "forget", "handoff", "merge_memories"} {
 		if a := byName[n].Annotations; a == nil || a.ReadOnlyHint {
 			t.Errorf("%s should not be readOnly", n)
 		}
@@ -551,12 +551,12 @@ func TestReadOnlyServer(t *testing.T) {
 	for i, tool := range tools.Tools {
 		names[i] = tool.Name
 	}
-	for _, want := range []string{"get_context", "recall", "get_memory", "list_namespaces"} {
+	for _, want := range []string{"get_context", "recall", "get_memory", "list_namespaces", "get_changes", "explain_recall", "get_related", "find_conflicts", "preview_context"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("missing read tool %q in %v", want, names)
 		}
 	}
-	for _, forbid := range []string{"remember", "update_memory", "forget", "handoff"} {
+	for _, forbid := range []string{"remember", "update_memory", "forget", "handoff", "merge_memories"} {
 		if slices.Contains(names, forbid) {
 			t.Errorf("write tool %q should not be registered in read-only mode", forbid)
 		}

@@ -208,6 +208,12 @@ Global flags, environment variables and defaults are listed in the
 | `forget` | Archives (reversible with `llm-memory restore`) |
 | `handoff` | Handoff for the next LLM (summary, next steps, open questions, optional `supersedes` and `namespace_description`); one active per namespace |
 | `list_namespaces` | Namespaces, number of active memories, last activity |
+| `preview_context` | Same inputs and Markdown as `get_context`, with character usage, estimated tokens, budget omissions and a stale handoff flag |
+| `get_changes` | Pages through recorded creates, edits, archives and restores in one namespace |
+| `explain_recall` | Same query and filters as `recall`, with lexical and semantic ranks, cosine similarity when available, importance and final score |
+| `get_related` | Follows incoming and outgoing links from `id`, including archived sources and cross-project links. Each neighbor appears once, with its predecessor and depth. Defaults to 2 hops and 20 neighbors, up to 5 and 50 |
+| `find_conflicts` | Suggests pairs of active memories for review, excluding handoffs |
+| `merge_memories` | Saves a client-written synthesis and archives its sources in one transaction |
 
 Resources & prompts:
 
@@ -216,6 +222,59 @@ Resources & prompts:
 
 A namespace usually maps to a project; `global` holds what applies everywhere
 (the user's preferences). A namespace is created by the first `remember` or `handoff` in it.
+
+### Fit a briefing to a model
+
+For example, call `preview_context` with these arguments before switching models.
+
+```json
+{"namespace":"api","focus":"database migration","context_window":32000}
+```
+
+With a 32,000-token window the briefing gets 1,600 estimated tokens (6,400 characters).
+Supply the model window explicitly. The default without a window is 6,000 characters.
+The automatic budget uses 5% of the window (minimum window 2,000 tokens), capped at
+100,000 characters. Explicit `max_tokens` (100–25,000) or `max_chars` (400–100,000)
+override the automatic budget. When both are present the smaller allowance wins.
+The estimate uses four Unicode characters per token. Actual tokenization varies by model,
+language and code.
+
+A long handoff normally gets up to 40% of the space after the header. It can use more
+when the other sections fit. The renderer reserves space for the first item in each
+section when possible. Within sections, ranking favors importance, recent updates,
+matches for `focus` and explicit `get_memory` reads. The read bonus saturates at six
+reads and resets when the server restarts. Clients sharing one HTTP server share counts.
+Previewing a briefing does not increment them.
+
+### Resume from a timestamp
+
+Pass `{"namespace":"api","since":"2026-01-15T10:00:00Z"}` to `get_context` for a
+changes-only briefing. Omit `focus`. This covers up to 50 history entries after the
+timestamp, oldest first, subject to the budget. For complete pagination call
+`get_changes` with the same arguments and an optional `limit` (default 10, maximum 50).
+While `has_more` is true, use `next_since` as `since` and `next_after_id` as `after_id`,
+keeping the namespace unchanged. This distinguishes events recorded in the same millisecond.
+Keep both values to resume later. History follows the memory's current namespace and
+only includes retained history entries. A purge removes the corresponding history.
+
+### Review conflicting memories
+
+`find_conflicts` compares active entries with the latest matching subject in the namespace.
+It checks different values for a setting, differences under an identical title and
+simple opposing expressions in English or French. These heuristics can miss paraphrases
+and flag compatible statements. Inspect both IDs with `get_memory` before making changes.
+
+To consolidate, provide the new text and the IDs of 2–50 distinct, active, unexpired
+memories in the same namespace. For example, call `merge_memories` with
+
+```json
+{"namespace":"api","ids":[12,18],"kind":"decision","content":"Use SQLite for local storage to simplify deployment."}
+```
+
+The new memory links to each original through `supersedes`. Originals retain their
+history and links. Existing dependencies are not redirected. Supply any desired
+`title`, `tags` and `importance` on the new memory. Handoffs are excluded.
+This is the only one of the six new tools that requires write access.
 
 ## Semantic search (optional)
 
@@ -319,7 +378,7 @@ See [the multi-machine design](design/multi-machine.md) for the full identity an
 
 ## Checking the installation
 
-1. `npx @modelcontextprotocol/inspector /absolute/path/llm-memory`: the 8 tools must appear.
+1. `npx @modelcontextprotocol/inspector /absolute/path/llm-memory`: the 14 tools must appear (9 in read-only mode).
 2. Acceptance scenario:
    1. In Claude Desktop: "Note that for the demo project we chose PostgreSQL over MySQL, for JSONB support."
    2. Then: "Write a handoff, I'm continuing in VS Code."

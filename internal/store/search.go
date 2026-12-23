@@ -37,8 +37,12 @@ type SearchQuery struct {
 // SearchResult is one ranked hit.
 type SearchResult struct {
 	Memory
-	Snippet string  `json:"snippet"`
-	Score   float64 `json:"score"` // bm25: lower is better; 0 when the query is empty
+	Scoring      string  `json:"-"`
+	LexicalRank  int     `json:"-"`
+	SemanticRank int     `json:"-"`
+	Cosine       float64 `json:"-"`
+	Snippet      string  `json:"snippet"`
+	Score        float64 `json:"score"` // lower is better; 0 when the query is empty
 }
 
 // queryTerms splits free text into words made of letters, digits and
@@ -185,6 +189,8 @@ func (s *Store) match(ctx context.Context, expr, ns string, kinds []Kind, tags [
 			return nil, fmt.Errorf("search: %w", err)
 		}
 		r.Memory, r.Snippet = m, snip
+		r.LexicalRank = len(out) + 1
+		r.Scoring = "weighted_bm25"
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
