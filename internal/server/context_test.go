@@ -108,3 +108,22 @@ func TestConflictPolarity(t *testing.T) {
 		t.Fatalf("expected one pair per language: %+v", conflicts)
 	}
 }
+
+func TestGitReferences(t *testing.T) {
+	cs := newSession(t, "editor")
+	hash := strings.Repeat("a", 40)
+	files := []string{"Source File.go", "docs/readme.md"}
+	m := callOK[RememberOutput](t, cs, "remember", map[string]any{"kind": "decision", "content": "Keep migrations", "git_commit": hash, "git_files": files})
+	q := map[string]any{"query": "", "git_commit": hash, "git_files": files}
+	r := callOK[RecallOutput](t, cs, "recall", q)
+	if len(r.Results) != 1 || r.Results[0].ID != m.Memory.ID {
+		t.Fatal(r)
+	}
+	q["git_files"] = []string{"other.go"}
+	if e := callOK[explanations](t, cs, "explain_recall", q); len(e.Results) != 0 {
+		t.Fatal(e)
+	}
+	callErr(t, cs, "remember", map[string]any{"kind": "fact", "content": "x", "git_commit": "--help"})
+	callErr(t, cs, "remember", map[string]any{"kind": "fact", "content": "x", "git_files": []string{"../secret"}})
+	callErr(t, cs, "remember", map[string]any{"kind": "fact", "content": "x", "git_commit": "HEAD"})
+}

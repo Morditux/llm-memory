@@ -40,7 +40,7 @@ Usage:
                                              start the MCP server (stdio by default, or Streamable HTTP with --listen)
   llm-memory context [--namespace X] [--max-chars N] [--max-tokens N] [--context-window N] [--focus Q] [--json]
                                              print the briefing get_context would return
-  llm-memory remember --kind K [--title T] [--tag T[,T]] [--importance N] [--supersedes ID[,ID]] [--expires-in D] [--json] <content|->
+  llm-memory remember --kind K [--git-commit HEAD|ID] [--git-file PATH] [--title T] [--tag T[,T]] [--importance N] [--supersedes ID[,ID]] [--expires-in D] [--json] <content|->
                                              create a memory from the command line
   llm-memory update [--kind K] [--title T] [--content C] [--tag T[,T]] [--importance N] [--namespace X] [--expires-in D] [--clear-expires] [--add-link K:ID] [--remove-link K:ID] [--json] <id> [content|-]
                                              modify an active memory (previous version stays in history)
@@ -51,7 +51,7 @@ Usage:
   llm-memory list [--namespace X] [--kind K[,K]] [--tag T[,T]] [--archived] [--limit N] [--json]
                                              list memories, most recent first
   llm-memory show [--json] <id>              full content and history of a memory
-  llm-memory search [--namespace X] [--kind K] [--tag T[,T]] [--archived] [--limit N] [--json] <query>
+  llm-memory search [--namespace X] [--git-commit HEAD|ID] [--git-file PATH] [--kind K] [--tag T[,T]] [--archived] [--limit N] [--explain] [--json] <query>
                                              full-text search (same engine as recall)
   llm-memory restore <id>                    un-archive a memory
   llm-memory purge --archived-before DATE [--yes]
@@ -263,6 +263,7 @@ func (a app) cmdServe(ctx context.Context, args []string) error {
 		return err
 	}
 	opts := server.Options{
+		Project:          cfg.GitProject(a.env),
 		Version:          version,
 		DefaultNamespace: cfg.Namespace,
 		Source:           cfg.Source,
@@ -365,6 +366,7 @@ func (a app) cmdContext(ctx context.Context, args []string) error {
 		}
 	}
 	result, err := briefing.BuildDetailed(ctx, st, briefing.Options{
+		Project:   cfg.GitProject(a.env),
 		Namespace: cfg.Namespace, MaxChars: *maxChars, MaxTokens: *maxTokens, ContextWindow: *window, Focus: *focus, Searcher: searcher,
 	})
 	if err != nil {

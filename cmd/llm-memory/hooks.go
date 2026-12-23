@@ -283,6 +283,7 @@ func hookText(ctx context.Context, flags *config.Flags, env config.Env, event st
 			}
 		}
 		text, err := briefing.Build(ctx, st, briefing.Options{
+			Project:   cfg.GitProject(env),
 			Namespace: cfg.Namespace,
 			MaxChars:  maxChars,
 			Focus:     focus,

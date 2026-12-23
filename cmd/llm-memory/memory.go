@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -147,8 +148,21 @@ func (a app) cmdShow(ctx context.Context, args []string) error {
 
 // ---- search -----------------------------------------------------------------
 
+type gitFlags struct {
+	commit string
+	files  []string
+}
+
+func (g *gitFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&g.commit, "git-commit", "", "HEAD or a full Git commit ID")
+	fs.Func("git-file", "repository-relative file path (repeatable)", func(file string) error { g.files = append(g.files, file); return nil })
+}
+
 func (a app) cmdSearch(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("search")
+	var git gitFlags
+	git.register(fs)
+	explain := fs.Bool("explain", false, "show ranking signals and scores")
 	flags := config.Register(fs)
 	var f filterFlags
 	registerFilters(fs, &f, store.DefaultSearchLimit, "also search archived memories")
@@ -168,16 +182,27 @@ func (a app) cmdSearch(ctx context.Context, args []string) error {
 	} else if e != nil {
 		engine = e
 	}
+	refs, err := cfg.GitProject(a.env).References(ctx, cfg.Namespace, git.commit, git.files)
+	if err != nil {
+		return err
+	}
 	res, err := engine.Search(ctx, store.SearchQuery{
 		Query:           strings.Join(pos, " "),
 		Namespace:       namespaceFilter(fs, cfg),
 		Kinds:           parseKinds(f.kinds),
-		Tags:            parseTags(f.tags),
+		Tags:            append(parseTags(f.tags), refs...),
 		IncludeArchived: f.archived,
 		Limit:           f.limit,
 	})
 	if err != nil {
 		return err
+	}
+	var details []server.Explanation
+	if *explain {
+		details = server.Explain(res)
+		if f.asJSON {
+			return writeJSON(a.stdout, details)
+		}
 	}
 	if f.asJSON {
 		return writeJSON(a.stdout, res)
@@ -186,13 +211,27 @@ func (a app) cmdSearch(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.stdout, "No results.")
 		return nil
 	}
-	for _, r := range res {
+	for i, r := range res {
 		title := r.Title
 		if title != "" {
 			title = " " + title
 		}
 		fmt.Fprintf(a.stdout, "#%d  %s  [%s]%s  (%s, %s)\n    %s\n",
 			r.ID, r.Namespace, kindLabel(r.Memory), title, r.Source, r.UpdatedAt.Format(cliDate), r.Snippet)
+		if *explain {
+			d := details[i]
+			fmt.Fprintf(a.stdout, "    rank=%d method=%s importance=%d", d.Rank, d.Method, d.Importance)
+			if d.Scoring != "" {
+				fmt.Fprintf(a.stdout, " scoring=%s score=%.6g", d.Scoring, d.Score)
+			}
+			if d.LexicalRank > 0 {
+				fmt.Fprintf(a.stdout, " lexical_rank=%d", d.LexicalRank)
+			}
+			if d.SemanticRank > 0 {
+				fmt.Fprintf(a.stdout, " semantic_rank=%d cosine=%.4f", d.SemanticRank, d.Cosine)
+			}
+			fmt.Fprintln(a.stdout)
+		}
 	}
 	return nil
 }
@@ -274,6 +313,8 @@ func (a app) cmdPurge(ctx context.Context, args []string) error {
 
 func (a app) cmdRemember(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("remember")
+	var git gitFlags
+	git.register(fs)
 	flags := config.Register(fs)
 	kind := fs.String("kind", "", "memory kind: "+writableKindNames())
 	title := fs.String("title", "", "one-line summary")
@@ -310,12 +351,16 @@ func (a app) cmdRemember(ctx context.Context, args []string) error {
 		return err
 	}
 	defer func() { _ = st.Close() }()
+	refs, err := cfg.GitProject(a.env).References(ctx, cfg.Namespace, git.commit, git.files)
+	if err != nil {
+		return err
+	}
 	m, archived, err := st.CreateDetailed(ctx, store.NewMemory{
 		Namespace:  cfg.Namespace,
 		Kind:       store.Kind(*kind),
 		Title:      *title,
 		Content:    content,
-		Tags:       parseTags(*tags),
+		Tags:       append(parseTags(*tags), refs...),
 		Importance: *importance,
 		Source:     cliActor(cfg),
 		Supersedes: supIDs,
@@ -540,6 +585,7 @@ func (a app) cmdHandoff(ctx context.Context, args []string) error {
 		Namespace:            cfg.Namespace,
 		NamespaceDescription: *desc,
 		Kind:                 store.KindHandoff,
+		Tags:                 cfg.GitProject(a.env).HandoffTags(ctx, cfg.Namespace),
 		Title:                title,
 		Content:              content,
 		Importance:           store.DefaultImportance,

@@ -208,7 +208,9 @@ func TestDetectNamespace(t *testing.T) {
 	root := t.TempDir()
 
 	// 1. Plain directory without markers -> global.
-	plain := filepath.Join(root, "plain")
+	// Keep the plain-directory probe independent of markers above TempDir.
+	t.Chdir(root)
+	plain := "plain"
 	if err := os.MkdirAll(plain, 0o755); err != nil {
 		t.Fatal(err)
 	}

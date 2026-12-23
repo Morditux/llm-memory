@@ -203,27 +203,15 @@ func Analyze(ctx context.Context, st *store.Store, opts Options) (Report, error)
 	}
 
 	// 1. Probable duplicates per namespace.
-	allDups := []DuplicatePair{}
+	best := duplicateResults{limit: maxDup, pairs: []DuplicatePair{}}
 	for _, ns := range namespaces {
-		allDups = append(allDups, findDuplicates(ns, byNS[ns], vecByID, minSim, minLex)...)
+		if err := findDuplicates(ctx, ns, byNS[ns], vecByID, minSim, minLex, &best); err != nil {
+			return Report{}, err
+		}
 	}
-	sort.Slice(allDups, func(i, j int) bool {
-		if allDups[i].Similarity != allDups[j].Similarity {
-			return allDups[i].Similarity > allDups[j].Similarity
-		}
-		if allDups[i].Namespace != allDups[j].Namespace {
-			return allDups[i].Namespace < allDups[j].Namespace
-		}
-		if allDups[i].A.ID != allDups[j].A.ID {
-			return allDups[i].A.ID < allDups[j].A.ID
-		}
-		return allDups[i].B.ID < allDups[j].B.ID
-	})
-	dupTruncated := 0
-	if len(allDups) > maxDup {
-		dupTruncated = len(allDups) - maxDup
-		allDups = allDups[:maxDup]
-	}
+	best.trim()
+	allDups := best.pairs
+	dupTruncated := best.total - len(allDups)
 
 	// 2. Stale handoffs and stale ongoing tasks.
 	staleHandoffs := []StaleHandoff{}
@@ -320,61 +308,138 @@ func pickStoredModel(models []store.ModelCount) string {
 	return best
 }
 
-func findDuplicates(ns string, ms []store.Memory, vecByID map[int64][]float32, minSim, minLex float64) []DuplicatePair {
-	// Skip handoffs: they intentionally summarise active decisions and tasks.
-	cands := make([]store.Memory, 0, len(ms))
-	for _, m := range ms {
+// Keep only the best pairs plus a bounded batch for amortized sorting.
+// Count all matches even when the report truncates them.
+type duplicateResults struct {
+	limit, total int
+	pairs        []DuplicatePair
+}
+
+func (d *duplicateResults) trim() {
+	sort.Slice(d.pairs, func(i, j int) bool {
+		a, b := d.pairs[i], d.pairs[j]
+		if a.Similarity != b.Similarity {
+			return a.Similarity > b.Similarity
+		}
+		if a.Namespace != b.Namespace {
+			return a.Namespace < b.Namespace
+		}
+		if a.A.ID != b.A.ID {
+			return a.A.ID < b.A.ID
+		}
+		return a.B.ID < b.B.ID
+	})
+	d.pairs = d.pairs[:min(d.limit, len(d.pairs))]
+}
+
+// For Dice >= t, each set of n words must share at least t*n/(2-t)
+// words with its partner. Under a common word order the first shared
+// word must occur in both prefixes. Order rare words first so common
+// boilerplate rarely produces candidates. Verify every candidate exactly.
+func prefix(words map[string]bool, freq map[string]int, t float64) []string {
+	if len(words) < 2 {
+		return nil
+	}
+	keys := make([]string, 0, len(words))
+	for w := range words {
+		keys = append(keys, w)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if freq[a] != freq[b] {
+			return freq[a] < freq[b]
+		}
+		return a < b
+	})
+	// Compare in the same precision as diceSimilarity at the boundary.
+	required := min(minSharedLexicalWords, len(keys))
+	for required < len(keys) && float64(2*required)/float64(len(keys)+required) < t {
+		required++
+	}
+	return keys[:len(keys)-required+1]
+}
+
+func findDuplicates(ctx context.Context, ns string, ms []store.Memory, vecByID map[int64][]float32, minSim, minLex float64, out *duplicateResults) error {
+	words := make([]map[string]bool, len(ms))
+	freq := map[string]int{}
+	for i, m := range ms {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if m.Kind == store.KindHandoff {
 			continue
 		}
-		cands = append(cands, m)
-	}
-	if len(cands) < 2 {
-		return nil
-	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].ID < cands[j].ID })
-
-	words := make([]map[string]bool, len(cands))
-	for i, m := range cands {
 		words[i] = store.SignificantWords(m.Title + " " + m.Content)
+		for w := range words[i] {
+			freq[w]++
+		}
 	}
-
-	var out []DuplicatePair
-	for i := 0; i < len(cands); i++ {
-		va := vecByID[cands[i].ID]
-		for j := i + 1; j < len(cands); j++ {
-			lex := diceSimilarity(words[i], words[j])
-			lexHit := lex >= minLex
-
-			var sem float64
-			semHit := false
-			if vb := vecByID[cands[j].ID]; len(va) > 0 && len(va) == len(vb) {
-				sem = semantic.Cosine(va, vb)
-				semHit = sem >= minSim
+	postings := map[string][]int{}
+	vectors := map[int][]int{}
+	seen := make([]int, len(ms))
+	var candidates []int
+	for i, m := range ms {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if m.Kind == store.KindHandoff {
+			continue
+		}
+		candidates = candidates[:0]
+		va := vecByID[m.ID]
+		// Semantic matches need not share words. Include every prior vector
+		// with the same dimension, even for empty lexical signatures.
+		if len(va) > 0 {
+			candidates = append(candidates, vectors[len(va)]...)
+			vectors[len(va)] = append(vectors[len(va)], i)
+		}
+		for _, w := range prefix(words[i], freq, minLex) {
+			for _, j := range postings[w] {
+				if seen[j] == i {
+					continue
+				}
+				seen[j] = i
+				if len(va) == 0 || len(vecByID[ms[j].ID]) != len(va) {
+					candidates = append(candidates, j)
+				}
 			}
-			if !semHit && !lexHit {
+			postings[w] = append(postings[w], i)
+		}
+		for _, j := range candidates {
+			vb := vecByID[ms[j].ID]
+			var sem float64
+			if len(va) > 0 && len(vb) == len(va) {
+				sem = semantic.Cosine(va, vb)
+			}
+			var lex float64
+			if seen[j] == i {
+				lex = diceSimilarity(words[i], words[j])
+			}
+			if sem < minSim && lex < minLex {
 				continue
 			}
 			method := "lexical"
 			score := lex
-			switch {
-			case semHit && lexHit:
-				method = "both"
-				score = max(sem, lex)
-			case semHit:
+			if sem >= minSim {
 				method = "semantic"
 				score = sem
+				if lex >= minLex {
+					method = "both"
+					score = max(sem, lex)
+				}
 			}
-			out = append(out, DuplicatePair{
-				Namespace:  ns,
-				A:          refOf(cands[i]),
-				B:          refOf(cands[j]),
-				Similarity: math.Round(score*1000) / 1000,
-				Method:     method,
-			})
+			a, b := m, ms[j]
+			if a.ID > b.ID {
+				a, b = b, a
+			}
+			out.total++
+			out.pairs = append(out.pairs, DuplicatePair{Namespace: ns, A: refOf(a), B: refOf(b), Similarity: math.Round(score*1000) / 1000, Method: method})
+			if len(out.pairs)-out.limit >= out.limit {
+				out.trim()
+			}
 		}
 	}
-	return out
+	return nil
 }
 
 // diceSimilarity returns 2*|a∩b|/(|a|+|b|) when the overlap is substantive

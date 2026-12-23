@@ -46,6 +46,7 @@ const (
 
 // Config holds the resolved parameters.
 type Config struct {
+	BranchScoped bool
 	// DB is the absolute (or caller-relative) path of the SQLite file, with ~ expanded.
 	DB string
 	// Namespace is the default namespace used when a tool call omits it.
@@ -142,16 +143,15 @@ func (f *Flags) Resolve(env Env) (Config, error) {
 	if strings.TrimSpace(cfg.Namespace) == "" {
 		return Config{}, errors.New("namespace must not be empty")
 	}
-	if strings.EqualFold(strings.TrimSpace(cfg.Namespace), AutoNamespace) {
-		getwd := env.Getwd
-		if getwd == nil {
-			getwd = os.Getwd
+	switch strings.ToLower(strings.TrimSpace(cfg.Namespace)) {
+	case "auto-branch":
+		cfg.Namespace, err = branchNamespace(env)
+		if err != nil {
+			return Config{}, err
 		}
-		if wd, werr := getwd(); werr == nil && wd != "" {
-			cfg.Namespace = DetectNamespace(wd)
-		} else {
-			cfg.Namespace = DefaultNamespace
-		}
+		cfg.BranchScoped = true
+	case AutoNamespace:
+		cfg.Namespace = DetectNamespace(projectDir(env))
 	}
 	cfg.Source = strings.TrimSpace(pick("source", f.source, EnvSource, ""))
 
@@ -267,6 +267,9 @@ func expandHome(p string, home func() (string, error)) (string, error) {
 // marker file, then a .git root whose directory name becomes the namespace.
 // Falls back to DefaultNamespace when nothing matches.
 func DetectNamespace(dir string) string {
+	if dir == "" {
+		return DefaultNamespace
+	}
 	cur := filepath.Clean(dir)
 	for {
 		if ns := readNamespaceFile(filepath.Join(cur, ".llm-memory")); ns != "" {

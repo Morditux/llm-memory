@@ -81,6 +81,8 @@ func (s *srv) getContext(ctx context.Context, req *mcp.CallToolRequest, in GetCo
 
 // RememberInput is the input of remember.
 type RememberInput struct {
+	GitCommit  string   `json:"git_commit,omitempty" jsonschema:"Link to HEAD of the local project or a full commit ID."`
+	GitFiles   []string `json:"git_files,omitempty" jsonschema:"Repository-relative paths associated with this memory, using forward slashes."`
 	Content    string   `json:"content" jsonschema:"The memory: one self-contained fact, decision (with its reason) or preference, understandable without this conversation. Max 8000 characters. Never secrets."`
 	Kind       string   `json:"kind" jsonschema:"preference = lasting user preference; fact = stable fact about the project; decision = choice made and why; task_state = progress of an ongoing task; note = anything else. Use the handoff tool for handoffs."`
 	Namespace  string   `json:"namespace,omitempty" jsonschema:"Project namespace; created if new (lowercase, spaces become dashes). Use global for cross-project preferences. Omit for the server default."`
@@ -120,6 +122,10 @@ func (s *srv) remember(ctx context.Context, req *mcp.CallToolRequest, in Remembe
 		return nil, RememberOutput{}, s.toolError(ctx, req, "remember", err)
 	}
 
+	refs, err := s.project.References(ctx, ns, in.GitCommit, in.GitFiles)
+	if err != nil {
+		return nil, RememberOutput{}, err
+	}
 	// Duplicates are searched before insertion, among active memories of the
 	// target namespace, ignoring the ones being superseded.
 	queryText := strings.TrimSpace(in.Title + " " + in.Content)
@@ -146,7 +152,7 @@ func (s *srv) remember(ctx context.Context, req *mcp.CallToolRequest, in Remembe
 	}
 	m, archived, err := s.store.CreateDetailed(ctx, store.NewMemory{
 		Namespace: ns, Kind: store.Kind(in.Kind), Title: in.Title, Content: in.Content,
-		Tags: in.Tags, Importance: in.Importance, Source: src, Supersedes: in.Supersedes,
+		Tags: append(in.Tags, refs...), Importance: in.Importance, Source: src, Supersedes: in.Supersedes,
 		Links: links, ExpiresAt: exp,
 	})
 	if err != nil {
@@ -179,6 +185,8 @@ func (s *srv) remember(ctx context.Context, req *mcp.CallToolRequest, in Remembe
 
 // RecallInput is the input of recall.
 type RecallInput struct {
+	GitCommit       string   `json:"git_commit,omitempty" jsonschema:"Filter by linked full commit ID or local HEAD."`
+	GitFiles        []string `json:"git_files,omitempty" jsonschema:"Match all linked repository-relative paths, case-sensitive."`
 	Query           string   `json:"query" jsonschema:"Plain words to look for (no special syntax; accents and case are ignored, words match as prefixes). Empty returns the most recent memories."`
 	Namespace       string   `json:"namespace,omitempty" jsonschema:"Restrict to one namespace. Omit to search all namespaces."`
 	Kinds           []string `json:"kinds,omitempty" jsonschema:"Restrict to these kinds."`
@@ -206,15 +214,19 @@ type RecallOutput struct {
 	Hint    string       `json:"hint,omitempty"`
 }
 
-func (in RecallInput) query() store.SearchQuery {
-	return store.SearchQuery{
-		Query: in.Query, Namespace: in.Namespace, Kinds: kinds(in.Kinds), Tags: in.Tags,
-		IncludeArchived: in.IncludeArchived, Limit: in.Limit,
+func (s *srv) searchHits(ctx context.Context, in RecallInput) ([]store.SearchResult, error) {
+	refs, err := s.project.References(ctx, s.namespace(in.Namespace), in.GitCommit, in.GitFiles)
+	if err != nil {
+		return nil, &store.ValidationError{Field: "git", Msg: err.Error()}
 	}
+	return s.search.Search(ctx, store.SearchQuery{
+		Query: in.Query, Namespace: in.Namespace, Kinds: kinds(in.Kinds), Tags: append(in.Tags, refs...),
+		IncludeArchived: in.IncludeArchived, Limit: in.Limit,
+	})
 }
 
 func (s *srv) recall(ctx context.Context, req *mcp.CallToolRequest, in RecallInput) (*mcp.CallToolResult, RecallOutput, error) {
-	res, err := s.search.Search(ctx, in.query())
+	res, err := s.searchHits(ctx, in)
 	if err != nil {
 		return nil, RecallOutput{}, s.toolError(ctx, req, "recall", err)
 	}
@@ -480,6 +492,7 @@ func (s *srv) handoff(ctx context.Context, req *mcp.CallToolRequest, in HandoffI
 		Namespace:            s.namespace(in.Namespace),
 		NamespaceDescription: in.NamespaceDescription,
 		Kind:                 store.KindHandoff,
+		Tags:                 s.project.HandoffTags(ctx, s.namespace(in.Namespace)),
 		Title:                title,
 		Content:              content,
 		Importance:           store.DefaultImportance,

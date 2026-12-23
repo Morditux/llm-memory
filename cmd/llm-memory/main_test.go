@@ -1565,3 +1565,14 @@ func TestContextTokenBudget(t *testing.T) {
 		t.Fatalf("context: %v %s", err, data)
 	}
 }
+
+func TestSearchExplain(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "mem.db")
+	cliOK(t, "remember", "--db", db, "--kind", "decision", "Use SQLite")
+	for _, arg := range [][]string{{"sqlite"}, {"--json", "sqlite"}} {
+		text := cliOK(t, append([]string{"search", "--db", db, "--explain"}, arg...)...)
+		if !strings.Contains(text, "weighted_bm25") || !strings.Contains(text, "lexical_rank") {
+			t.Fatal(text)
+		}
+	}
+}

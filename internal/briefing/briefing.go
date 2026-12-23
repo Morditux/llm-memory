@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Morditux/llm-memory/internal/gitrepo"
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
@@ -31,6 +32,7 @@ type Searcher interface {
 
 // Options configures Build.
 type Options struct {
+	Project       gitrepo.Project
 	Namespace     string // default "global"
 	MaxChars      int    // default 6000, minimum 400
 	MaxTokens     int
@@ -124,6 +126,12 @@ func BuildDetailed(ctx context.Context, st *store.Store, opt Options) (Result, e
 			d.others = append(d.others, n)
 		}
 	}
+	for _, m := range d.active {
+		if m.Kind == store.KindHandoff {
+			d.gitStatus, d.gitChanged = opt.Project.Difference(ctx, ns, m.Tags)
+			break
+		}
+	}
 	now := time.Now()
 	rank(d.active, d.relevant, opt.Reads, now)
 	rank(d.global, nil, opt.Reads, now)
@@ -133,13 +141,15 @@ func BuildDetailed(ctx context.Context, st *store.Store, opt Options) (Result, e
 
 // data is everything render needs; render itself does no I/O.
 type data struct {
-	namespace string
-	focus     string
-	active    []store.Memory // active memories of the namespace, most recent first
-	global    []store.Memory // active memories of "global" (empty when namespace is global)
-	relevant  []store.Memory // active memories matching focus
-	last      *store.Memory  // most recently written memory of the namespace, archived included
-	others    []store.Namespace
+	gitStatus  string
+	gitChanged bool
+	namespace  string
+	focus      string
+	active     []store.Memory // active memories of the namespace, most recent first
+	global     []store.Memory // active memories of "global" (empty when namespace is global)
+	relevant   []store.Memory // active memories matching focus
+	last       *store.Memory  // most recently written memory of the namespace, archived included
+	others     []store.Namespace
 }
 
 func render(d data, maxChars int) Result {
@@ -186,7 +196,10 @@ func render(d data, maxChars int) Result {
 			newer := countNewerMemories(d.active, m)
 			res.HandoffID = m.ID
 			res.NewerMemories = newer
-			res.HandoffStale = newer > 0
+			res.HandoffStale = newer > 0 || d.gitChanged
+			if d.gitStatus != "" {
+				w.add(d.gitStatus + "\n")
+			}
 			handoff = &m
 			break
 		}

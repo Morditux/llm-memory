@@ -9,7 +9,8 @@ import (
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
-type explanation struct {
+type Explanation struct {
+	Namespace    string  `json:"namespace"`
 	ID           int64   `json:"id"`
 	Title        string  `json:"title,omitempty"`
 	Rank         int     `json:"rank"`
@@ -24,15 +25,20 @@ type explanation struct {
 }
 
 type explanations struct {
-	Results []explanation `json:"results"`
+	Results []Explanation `json:"results"`
 }
 
 func (s *srv) explainRecall(ctx context.Context, req *mcp.CallToolRequest, in RecallInput) (*mcp.CallToolResult, explanations, error) {
-	hits, err := s.search.Search(ctx, in.query())
+	hits, err := s.searchHits(ctx, in)
 	if err != nil {
 		return nil, explanations{}, s.toolError(ctx, req, "explain_recall", err)
 	}
-	out := explanations{Results: make([]explanation, 0, len(hits))}
+	return nil, explanations{Results: Explain(hits)}, nil
+}
+
+// Explain formats the same ranking signals for the MCP and CLI clients.
+func Explain(hits []store.SearchResult) []Explanation {
+	out := make([]Explanation, 0, len(hits))
 	for i, r := range hits {
 		method := "recent"
 		switch {
@@ -43,13 +49,14 @@ func (s *srv) explainRecall(ctx context.Context, req *mcp.CallToolRequest, in Re
 		case r.LexicalRank > 0:
 			method = "lexical"
 		}
-		out.Results = append(out.Results, explanation{
-			ID: r.ID, Title: r.Title, Rank: i + 1, Method: method, Scoring: r.Scoring,
+		out = append(out, Explanation{
+			Namespace: r.Namespace,
+			ID:        r.ID, Title: r.Title, Rank: i + 1, Method: method, Scoring: r.Scoring,
 			LexicalRank: r.LexicalRank, SemanticRank: r.SemanticRank, Cosine: r.Cosine,
 			Importance: r.Importance, Score: r.Score, Snippet: r.Snippet,
 		})
 	}
-	return nil, out, nil
+	return out
 }
 
 type relatedInput struct {

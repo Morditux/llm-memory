@@ -223,6 +223,51 @@ Resources & prompts:
 A namespace usually maps to a project; `global` holds what applies everywhere
 (the user's preferences). A namespace is created by the first `remember` or `handoff` in it.
 
+### Resume work in a Git repository
+
+Run from the working tree or set `LLM_MEMORY_GIT_ROOT` to its absolute path.
+Automatic Git reads apply to the namespace detected from the working directory.
+An explicit root binds to the configured default namespace. The `global`
+namespace never captures HEAD. Set `LLM_MEMORY_GIT_ROOT=-` to disable Git
+commands. Git is optional for ordinary use.
+
+```sh
+llm-memory handoff --namespace auto "Migration drafted, tests pending"
+llm-memory context --namespace auto
+llm-memory remember --namespace auto --kind decision --git-commit HEAD \
+  --git-file src/db.go "Use SQLite to keep deployment local"
+llm-memory search --namespace auto --git-file src/db.go --explain SQLite
+```
+
+When a commit is available, a handoff records its full ID. The next briefing
+compares that ID with the current local HEAD. It shows how many commits are
+newly reachable and how many dropped out of the history. A changed HEAD marks
+the handoff as potentially stale in `preview_context`. Missing history, such
+as an unknown commit after an import, produces an unavailable-history notice.
+No commit messages or file contents are read into the briefing. Uncommitted
+edits do not change HEAD.
+
+For a separate set of memories and handoffs per branch, use
+`--namespace auto-branch` or `LLM_MEMORY_NAMESPACE=auto-branch`. The namespace
+combines a project label, branch label and short digest. A detached HEAD
+returns an error. CLI commands resolve the branch on each invocation. Restart
+a long-running MCP server after switching branches to resolve a new default.
+Omit the namespace when writing through MCP to use that default. As usual,
+`recall` searches all namespaces unless you pass the resolved name from
+`list_namespaces`.
+
+MCP `remember`, `recall` and `explain_recall` accept `git_commit` and `git_files`.
+Supply `HEAD` or a full 40- or 64-digit hexadecimal ID. Explicit IDs are
+format-checked and may refer to another clone. Paths are metadata only.
+Use up to 32 case-sensitive, slash-separated paths relative to the repository
+root. Repeated paths and ordinary tags combine as filters requiring every
+match. References travel with exports as `git-commit:` and `git-file:` tags.
+Path bytes that would change during tag normalization are percent-encoded.
+Replacing all tags also replaces these references.
+
+See [performance measurements](performance.md) for search benchmarks,
+duplicate review and the experimental vector index.
+
 ### Fit a briefing to a model
 
 For example, call `preview_context` with these arguments before switching models.

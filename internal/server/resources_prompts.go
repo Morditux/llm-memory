@@ -99,7 +99,7 @@ func (s *srv) readContextResource(ctx context.Context, req *mcp.ReadResourceRequ
 	default:
 		return nil, mcp.ResourceNotFoundError(uri)
 	}
-	text, err := briefing.Build(ctx, s.store, briefing.Options{Namespace: ns, Searcher: s.search, Reads: s.reads.snapshot()})
+	text, err := briefing.Build(ctx, s.store, briefing.Options{Project: s.project, Namespace: ns, Searcher: s.search, Reads: s.reads.snapshot()})
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,7 @@ func (s *srv) promptBriefing(ctx context.Context, req *mcp.GetPromptRequest) (*m
 		rawNS = req.Params.Arguments["namespace"]
 	}
 	ns := s.namespace(rawNS)
-	text, err := briefing.Build(ctx, s.store, briefing.Options{Namespace: ns, Searcher: s.search, Reads: s.reads.snapshot()})
+	text, err := briefing.Build(ctx, s.store, briefing.Options{Project: s.project, Namespace: ns, Searcher: s.search, Reads: s.reads.snapshot()})
 	if err != nil {
 		return nil, err
 	}

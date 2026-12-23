@@ -179,7 +179,12 @@ type scored struct {
 // rankByCosine returns up to n ids by decreasing cosine similarity, ignoring
 // vectors of a different dimension and scores below minScore.
 func rankByCosine(q []float32, vecs []store.Vector, minScore float64, n int) []scored {
-	out := []scored{}
+	if n <= 0 {
+		return nil
+	}
+	out := make([]scored, 0, min(n, len(vecs)))
+	// Maintain a sorted top-k. Search requests at most 50 results, and
+	// once full most vectors require just one comparison after scoring.
 	for _, v := range vecs {
 		if len(v.Values) != len(q) {
 			continue
@@ -188,16 +193,20 @@ func rankByCosine(q []float32, vecs []store.Vector, minScore float64, n int) []s
 		if minScore >= 0 && c < minScore {
 			continue
 		}
-		out = append(out, scored{v.ID, c})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].score != out[j].score {
-			return out[i].score > out[j].score
+		hit := scored{v.ID, c}
+		if len(out) == n {
+			last := out[n-1]
+			if c < last.score || (c == last.score && v.ID <= last.id) {
+				continue
+			}
+			out = out[:n-1]
 		}
-		return out[i].id > out[j].id
-	})
-	if len(out) > n {
-		out = out[:n]
+		pos := sort.Search(len(out), func(i int) bool {
+			return out[i].score < c || (out[i].score == c && out[i].id < v.ID)
+		})
+		out = append(out, scored{})
+		copy(out[pos+1:], out[pos:])
+		out[pos] = hit
 	}
 	return out
 }

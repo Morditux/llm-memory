@@ -55,6 +55,7 @@ func (s *srv) buildContext(ctx context.Context, in GetContextInput) (briefing.Re
 		return s.delta(ctx, in)
 	}
 	return briefing.BuildDetailed(ctx, s.store, briefing.Options{
+		Project:   s.project,
 		Namespace: ns, MaxChars: in.MaxChars, MaxTokens: in.MaxTokens, ContextWindow: in.ContextWindow,
 		Focus: in.Focus, Searcher: s.search, Reads: s.reads.snapshot(),
 	})

@@ -16,7 +16,8 @@ the embedding flags are only used by commands that open the semantic engine (`se
 | Flag | Variable | Default | Role |
 | --- | --- | --- | --- |
 | `--db` | `LLM_MEMORY_DB` | `~/.llm-memory/memory.db` | Database file (`~` expanded by the program) |
-| `--namespace` | `LLM_MEMORY_NAMESPACE` | `global` | Default namespace; `auto` detects it from the working directory |
+| `--namespace` | `LLM_MEMORY_NAMESPACE` | `global` | Default namespace. Use `auto` for the project or `auto-branch` for a branch-specific namespace |
+| — | `LLM_MEMORY_GIT_ROOT` | working directory | Local repository for Git metadata and automatic namespace detection. Set to `-` to disable Git commands |
 | `--source` | `LLM_MEMORY_SOURCE` | `clientInfo.name` (MCP) / `cli` (CLI) | Author recorded for writes |
 | `--log-level` | `LLM_MEMORY_LOG_LEVEL` | `info` | Logs on stderr (`debug`, `info`, `warn`, `error`) |
 | `--embed-provider` | `LLM_MEMORY_EMBED_PROVIDER` | `http` when `--embed-url` is set, or `model2vec` | Embeddings backend: `http` or `model2vec` |
@@ -85,6 +86,8 @@ Detected secrets are rejected; probable duplicates are reported.
 | Flag | Role |
 | --- | --- |
 | `--kind K` | Memory kind (required) |
+| `--git-commit HEAD\|ID` | Link to local HEAD or a full commit ID |
+| `--git-file PATH` | Link to a repository-relative path (repeatable) |
 | `--title T` | One-line summary |
 | `--tag t1,t2` | Comma-separated tags |
 | `--importance N` | `1` (low), `2` (normal, default), `3` (essential) |
@@ -161,6 +164,9 @@ Full-text search (same engine as `recall`, enhanced by semantic search when conf
 | --- | --- |
 | `--kind K[,K]` | Filter by kind(s) |
 | `--tag t1,t2` | Filter by tags (all must match) |
+| `--git-commit HEAD\|ID` | Filter by the linked commit |
+| `--git-file PATH` | Filter by linked paths, case-sensitive. Repeat to require all paths |
+| `--explain` | Show rank, method, importance, score and available lexical and semantic signals. With `--json`, return an array of explanations |
 | `--archived` | Also search archived memories |
 | `--limit N` | Maximum number of results (default `10`) |
 | `--json` | JSON output |

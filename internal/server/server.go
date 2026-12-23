@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Morditux/llm-memory/internal/briefing"
+	"github.com/Morditux/llm-memory/internal/gitrepo"
 	"github.com/Morditux/llm-memory/internal/store"
 )
 
@@ -36,6 +37,7 @@ const ReadOnlyInstructions = `Read-only access to the persistent memory shared b
 
 // Options configures the server.
 type Options struct {
+	Project          gitrepo.Project
 	Version          string
 	DefaultNamespace string       // used when a tool call omits namespace; default "global"
 	Source           string       // forced author name; empty = MCP clientInfo.name
@@ -53,6 +55,7 @@ type Searcher interface {
 }
 
 type srv struct {
+	project   gitrepo.Project
 	reads     readCounts
 	store     *store.Store
 	search    Searcher
@@ -65,7 +68,7 @@ type srv struct {
 
 // New builds the MCP server with its tools (14 by default, 9 when ReadOnly is true).
 func New(st *store.Store, opts Options) (*mcp.Server, error) {
-	s := &srv{store: st, search: opts.Searcher, semantic: opts.Searcher != nil,
+	s := &srv{project: opts.Project, store: st, search: opts.Searcher, semantic: opts.Searcher != nil,
 		readOnly: opts.ReadOnly, defaultNS: opts.DefaultNamespace, source0: strings.TrimSpace(opts.Source), log: opts.Logger}
 	if s.search == nil {
 		s.search = st
